@@ -21,8 +21,8 @@ local StartTime = os.clock()
 getgenv().V4Config = getgenv().V4Config or {
     Accounts = {
         MainUpGear = "MainUpGear",
-        Help1      = "Help1",
-        Help2      = "Help2",
+        Help1      = "User Account 1",
+        Help2      = "User Account 2",
     },
     GearSequence = {"a", "a", "b"}, -- a = Blue, b = Red
     HopSettings = {
@@ -30,17 +30,17 @@ getgenv().V4Config = getgenv().V4Config or {
         NearFullMoonMin = 5,
         HopDelay        = 5,
         HopCooldown     = 12,
-        AutoHopFullMoon = true,
-        AutoHopMirage   = true,
+        AutoHopFullMoon = false,
+        AutoHopMirage   = false,
     },
     TrialSettings = {
-        AutoDoneTrial = true,
-        AutoResetHelp = true,
-        AutoTrainV4   = true,
+        AutoDoneTrial = false,
+        AutoResetHelp = false,
+        AutoTrainV4   = false,
     },
     Misc = {
-        AutoRandomFruit = true,
-        AutoStoreFruit  = true,
+        AutoRandomFruit = false,
+        AutoStoreFruit  = false,
     },
 }
 
@@ -659,7 +659,7 @@ local function BuildToggleMenu()
     footerPillTxt.TextColor3 = C_BG
     footerPillTxt.Font = Enum.Font.GothamBlack
     footerPillTxt.TextSize = 11
-    footerPillTxt.Text = "Bao Band 3 ngày hoàn 70%"
+    footerPillTxt.Text = "Hoa Rơi Cửa Phật🍚👕🌾💵"
     footerPillTxt.Parent = footerPill
 end
 
