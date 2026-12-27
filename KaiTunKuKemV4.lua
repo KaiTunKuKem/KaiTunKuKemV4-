@@ -1,5 +1,5 @@
 -- =========================================================
--- KAITUN AUTO UP V4 - COMPACT SWITCH MENU & FULL SCANNER
+-- KAITUN AUTO UP V4 - ALL OFF DEFAULT + FULL CHECK + TP
 -- =========================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -18,7 +18,8 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 local StartTime = os.clock()
 
-getgenv().V4Config = getgenv().V4Config or {
+-- Mặc định TẮT toàn bộ chức năng khi chạy script
+getgenv().V4Config = {
     Accounts = {
         MainUpGear = LocalPlayer.Name,
         Help1      = "Help1",
@@ -30,25 +31,21 @@ getgenv().V4Config = getgenv().V4Config or {
         NearFullMoonMins = 5,
         HopDelay         = 5,
         HopCooldown      = 14,
-        AutoHopFullMoon  = true,
-        AutoHopMirage    = true,
+        AutoHopFullMoon  = false,
+        AutoHopMirage    = false,
     },
     TrialSettings = {
-        AutoDoneTrial = true,
-        AutoResetHelp = true,
-        AutoTrainV4   = true,
+        AutoDoneTrial = false,
+        AutoResetHelp = false,
+        AutoTrainV4   = false,
     },
     Misc = {
-        AutoRandomFruit = true,
-        AutoStoreFruit  = true,
+        AutoRandomFruit = false,
+        AutoStoreFruit  = false,
     },
 }
 
 local cfg = getgenv().V4Config
-if type(cfg.GearSequence) ~= "table" or #cfg.GearSequence < 3 then
-    cfg.GearSequence = {"a", "a", "b"}
-end
-
 local lastHopTick = 0
 local visitedJobs = { [game.JobId] = true }
 local uiRefs = {}
@@ -103,19 +100,22 @@ local function InvokeCommF(...)
 end
 
 -- =========================================================
--- QUÉT KHO ĐỒ & TỘC V3 / V4 (ĐA NGUỒN)
+-- DANH SÁCH CHUẨN ĐỂ CHECK FULL & MASTERY
 -- =========================================================
-local KNOWN_MELEES = {
+local ALL_MELEES = {
     "Combat", "Black Leg", "Electro", "Fishman Karate", "Dragon Claw",
     "Superhuman", "Death Step", "Sharkman Karate", "Electric Claw",
     "Dragon Talon", "Godhuman", "Sanguine Art"
 }
 
-local KNOWN_GUNS = {
+local ALL_GUNS = {
     "Slingshot", "Musket", "Flintlock", "Refined Slingshot", "Refined Flintlock",
     "Kabucha", "Bizarre Rifle", "Bazooka", "Cannon", "Acidum Rifle",
     "Venom Bow", "Serpent Bow", "Soul Guitar"
 }
+
+local ALL_RACES = { "Human", "Shark", "Angel", "Rabbit", "Cyborg", "Ghoul", "Draco" }
+local FRUIT_STORAGE_CAP = 30 -- Ngưỡng ước lượng nếu remote không trả về max slot
 
 local function AddUnique(list, seen, val)
     val = Trim(val)
@@ -124,58 +124,95 @@ local function AddUnique(list, seen, val)
     table.insert(list, val)
 end
 
-local function ScanInventoryAndRaces()
+local function ExtractMastery(item, tool)
+    local m = 0
+    if type(item) == "table" then
+        m = tonumber(item.Mastery or item.mastery or item.Level or 0) or 0
+    end
+    if tool then
+        local lv = tool:FindFirstChild("Level")
+        if lv and (lv:IsA("IntValue") or lv:IsA("NumberValue")) then
+            m = math.max(m, tonumber(lv.Value) or 0)
+        end
+        m = math.max(m, tonumber(tool:GetAttribute("Mastery") or 0) or 0)
+    end
+    return m
+end
+
+local function ScanFullStatus()
     local swords, guns, fruits, melees = {}, {}, {}, {}
     local seenS, seenG, seenF, seenM = {}, {}, {}, {}
+    local masteryMap = {}
+    local totalFruitCount = 0
 
-    local function classify(name, kind)
-        local k = string.lower(tostring(kind or ""))
-        local n = tostring(name or "")
+    local toolByName = {}
+    for _, container in ipairs({ LocalPlayer.Backpack, LocalPlayer.Character }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") then
+                    toolByName[string.lower(tool.Name)] = tool
+                end
+            end
+        end
+    end
+
+    local function setMas(name, val)
+        local k = string.lower(Trim(name))
+        if k == "" then return end
+        masteryMap[k] = math.max(masteryMap[k] or 0, tonumber(val) or 0)
+    end
+
+    local function classify(name, kind, cnt, mas)
+        local n = Trim(name)
         if n == "" then return end
+        local k = string.lower(tostring(kind or ""))
+        local tool = toolByName[string.lower(n)]
+        local m = math.max(tonumber(mas) or 0, ExtractMastery(nil, tool))
+        setMas(n, m)
 
-        for _, m in ipairs(KNOWN_MELEES) do
-            if string.lower(n) == string.lower(m) then
-                AddUnique(melees, seenM, m)
+        for _, me in ipairs(ALL_MELEES) do
+            if string.lower(n) == string.lower(me) then
+                AddUnique(melees, seenM, me)
                 return
             end
         end
 
         if string.find(k, "sword", 1, true) then
             AddUnique(swords, seenS, n)
-        elseif string.find(k, "gun", 1, true) or string.find(k, "rifle", 1, true) then
+        elseif string.find(k, "gun", 1, true) or string.find(k, "rifle", 1, true) or string.find(k, "bow", 1, true) then
             AddUnique(guns, seenG, n)
         elseif string.find(k, "fruit", 1, true) then
-            AddUnique(fruits, seenF, n)
-        elseif string.find(k, "melee", 1, true) or string.find(k, "fight", 1, true) then
-            AddUnique(melees, seenM, n)
+            local c = math.max(1, tonumber(cnt) or 1)
+            totalFruitCount = totalFruitCount + c
+            AddUnique(fruits, seenF, c > 1 and (n .. " x" .. c) or n)
         else
-            for _, g in ipairs(KNOWN_GUNS) do
+            for _, g in ipairs(ALL_GUNS) do
                 if string.lower(n) == string.lower(g) then
                     AddUnique(guns, seenG, g)
                     return
                 end
             end
             if string.find(string.lower(n), "fruit", 1, true) then
-                AddUnique(fruits, seenF, n)
+                local c = math.max(1, tonumber(cnt) or 1)
+                totalFruitCount = totalFruitCount + c
+                AddUnique(fruits, seenF, c > 1 and (n .. " x" .. c) or n)
             end
         end
     end
 
-    -- 1. Remote getInventory (hỗ trợ cả array lẫn dict)
+    -- 1. Quét getInventory
     local inv = InvokeCommF("getInventory")
     if type(inv) == "table" then
-        for k, item in pairs(inv) do
+        for key, item in pairs(inv) do
             if type(item) == "table" then
-                local iName = item.Name or item.name or k
-                local iType = item.Type or item.type or ""
-                local cnt = tonumber(item.Count or item.count or 1) or 1
-                if string.find(string.lower(tostring(iType)), "fruit", 1, true) and cnt > 1 then
-                    classify(tostring(iName) .. " x" .. cnt, iType)
-                else
-                    classify(iName, iType)
-                end
-            elseif type(k) == "string" and item == true then
-                classify(k, "")
+                classify(
+                    item.Name or item.name or key,
+                    item.Type or item.type or "",
+                    item.Count or item.count or 1,
+                    item.Mastery or item.mastery or item.Level or 0
+                )
+            elseif type(key) == "string" and item == true then
+                classify(key, "", 1, 0)
             end
         end
     end
@@ -185,94 +222,125 @@ local function ScanInventoryAndRaces()
         if container then
             for _, tool in ipairs(container:GetChildren()) do
                 if tool:IsA("Tool") then
-                    local tType = tostring(tool:GetAttribute("ItemType") or tool.ToolTip or "")
-                    classify(tool.Name, tType)
+                    classify(tool.Name, tool:GetAttribute("ItemType") or tool.ToolTip or "", 1, ExtractMastery(nil, tool))
                 end
             end
         end
     end
 
-    -- 3. Quét kho trái trong Data / Remotes nếu có
-    local dataFolder = LocalPlayer:FindFirstChild("Data")
+    -- 3. Quét kho trái riêng nếu có
     local fruitBag = InvokeCommF("getFruitInventory") or InvokeCommF("GetFruits")
     if type(fruitBag) == "table" then
         for _, f in pairs(fruitBag) do
-            if type(f) == "table" then
-                local fName = f.Name or f.name
-                local cnt = tonumber(f.Count or f.count or 1) or 1
-                if fName then
-                    AddUnique(fruits, seenF, cnt > 1 and (tostring(fName) .. " x" .. cnt) or tostring(fName))
-                end
-            elseif type(f) == "string" then
-                AddUnique(fruits, seenF, f)
+            if type(f) == "table" and (f.Name or f.name) then
+                classify(f.Name or f.name, "Fruit", f.Count or f.count or 1, 0)
             end
         end
     end
 
-    -- 4. Tộc hiện tại & V3 / V4
-    local curRace = "Unknown"
-    if dataFolder and dataFolder:FindFirstChild("Race") then
-        curRace = tostring(dataFolder.Race.Value)
-    end
-
-    local v3List, v4List = {}, {}
-    local seenV3, seenV4 = {}, {}
-    local raceVer = InvokeCommF("Alchemist", "1")
+    -- 4. Tộc V3 / V4
+    local dataFolder = LocalPlayer:FindFirstChild("Data")
+    local curRace = (dataFolder and dataFolder:FindFirstChild("Race")) and tostring(dataFolder.Race.Value) or "Unknown"
     local v4Check = InvokeCommF("UpgradeRace", "Check")
     local curTier = (type(v4Check) == "table") and (tonumber(v4Check.Tier or v4Check.Completed or 0) or 0) or 0
-
+    local raceVer = InvokeCommF("Alchemist", "1")
     local raceHistory = InvokeCommF("RaceHistory") or InvokeCommF("GetRaceInfo")
+
+    local v3Set, v4Set = {}, {}
     if type(raceHistory) == "table" then
         for rName, info in pairs(raceHistory) do
-            local label = tostring(rName)
+            local rn = tostring(rName)
             if type(info) == "table" then
                 local v = tonumber(info.Version or info.V or info.Tier or 0) or 0
-                if v >= 3 then AddUnique(v3List, seenV3, label) end
-                if v >= 4 or (tonumber(info.Gear or 0) or 0) > 0 then
-                    AddUnique(v4List, seenV4, label .. (info.Gear and ("(G" .. tostring(info.Gear) .. ")") or ""))
-                end
+                if v >= 3 then v3Set[rn] = true end
+                if v >= 4 or (tonumber(info.Gear or 0) or 0) > 0 then v4Set[rn] = true end
             elseif type(info) == "number" then
-                if info >= 3 then AddUnique(v3List, seenV3, label) end
-                if info >= 4 then AddUnique(v4List, seenV4, label) end
+                if info >= 3 then v3Set[rn] = true end
+                if info >= 4 then v4Set[rn] = true end
             end
         end
     end
 
+    local hasAwk = LocalPlayer.Backpack:FindFirstChild("Awakening")
+        or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Awakening"))
     if curRace ~= "Unknown" then
-        local hasAwk = LocalPlayer.Backpack:FindFirstChild("Awakening")
-            or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Awakening"))
-        if raceVer == -2 or curTier > 0 or hasAwk then
-            AddUnique(v3List, seenV3, curRace)
-        end
-        if curTier > 0 or hasAwk then
-            AddUnique(v4List, seenV4, curRace .. "(G" .. curTier .. ")")
-        end
+        if raceVer == -2 or curTier > 0 or hasAwk then v3Set[curRace] = true end
+        if curTier > 0 or hasAwk then v4Set[curRace] = true end
     end
 
-    table.sort(swords)
-    table.sort(guns)
-    table.sort(fruits)
+    local v3Count, v4Count = 0, 0
+    for _ in pairs(v3Set) do v3Count = v3Count + 1 end
+    for _ in pairs(v4Set) do v4Count = v4Count + 1 end
+
+    -- 5. Tính Mastery FULL (>= 600 Mas)
+    local function countMasFull(list)
+        local full = 0
+        for _, name in ipairs(list) do
+            if (masteryMap[string.lower(name)] or 0) >= 600 then
+                full = full + 1
+            end
+        end
+        return full
+    end
+
+    local meleeMasFull = countMasFull(melees)
+    local swordMasFull = countMasFull(swords)
+    local gunMasFull   = countMasFull(guns)
+
+    local function fmtFull(cur, target)
+        return (cur >= target) and string.format("FULL (%d/%d)", cur, target) or string.format("%d/%d", cur, target)
+    end
 
     return table.concat({
-        string.format("• Tộc: %s (V4 Tier %d/3)", curRace, curTier),
-        string.format("• V4 (%d): %s", #v4List, #v4List > 0 and table.concat(v4List, ", ") or "Chưa có"),
-        string.format("• V3 (%d): %s", #v3List, #v3List > 0 and table.concat(v3List, ", ") or "Chưa có"),
-        string.format("• Võ (%d): %s", #melees, #melees > 0 and table.concat(melees, ", ") or "Trống"),
-        string.format("• Kiếm (%d): %s", #swords, #swords > 0 and table.concat(swords, ", ") or "Trống"),
-        string.format("• Súng (%d): %s", #guns, #guns > 0 and table.concat(guns, ", ") or "Trống"),
-        string.format("• Trái (%d): %s", #fruits, #fruits > 0 and table.concat(fruits, ", ") or "Trống"),
+        string.format("• Võ rương: %s | Mas 600: %s", fmtFull(#melees, #ALL_MELEES), fmtFull(meleeMasFull, math.max(1, #melees))),
+        string.format("• Kiếm rương: %s | Mas 600: %s", fmtFull(#swords, math.max(1, #swords)), fmtFull(swordMasFull, math.max(1, #swords))),
+        string.format("• Súng rương: %s | Mas 600: %s", fmtFull(#guns, #ALL_GUNS), fmtFull(gunMasFull, math.max(1, #guns))),
+        string.format("• Trái rương: %s", fmtFull(totalFruitCount, FRUIT_STORAGE_CAP)),
+        string.format("• Tộc V3: %s | Tộc V4: %s", fmtFull(v3Count, #ALL_RACES), fmtFull(v4Count, #ALL_RACES)),
+        string.format("• Trái: %s", #fruits > 0 and table.concat(fruits, ", ") or "Trống"),
     }, "\n")
+end
+
+-- =========================================================
+-- TELEPORT NHANH QUA CỔNG TIKI / HYDRA / MISSION
+-- =========================================================
+local function SafeTeleportTo(pos, entranceArg)
+    pcall(function()
+        if entranceArg then
+            InvokeCommF("requestEntrance", entranceArg)
+        end
+    end)
+    task.wait(0.25)
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            hrp.CFrame = CFrame.new(pos)
+        end
+    end)
+end
+
+local function TeleportGate(target)
+    if target == "Tiki" then
+        SafeTeleportTo(Vector3.new(-16547, 55, 1052), Vector3.new(-16547, 55, 1052))
+    elseif target == "Hydra" then
+        SafeTeleportTo(Vector3.new(5746, 611, -276), Vector3.new(5746, 611, -276))
+    elseif target == "Mission" then
+        local map = workspace:FindFirstChild("Map")
+        local questPart = map and (map:FindFirstChild("Quest", true) or map:FindFirstChild("Mission", true))
+        if questPart and questPart:IsA("BasePart") then
+            SafeTeleportTo(questPart.Position + Vector3.new(0, 6, 0), nil)
+        else
+            SafeTeleportTo(Vector3.new(-16218, 9, 439), nil)
+        end
+    end
 end
 
 -- =========================================================
 -- TRẠNG THÁI TRĂNG, MIRAGE, GẠT CẦN & V4
 -- =========================================================
 local function HasMirageIsland()
-    local roots = {
-        workspace:FindFirstChild("_WorldOrigin"),
-        workspace:FindFirstChild("Map"),
-        workspace,
-    }
+    local roots = { workspace:FindFirstChild("_WorldOrigin"), workspace:FindFirstChild("Map"), workspace }
     for _, root in ipairs(roots) do
         if root then
             for _, obj in ipairs(root:GetDescendants()) do
@@ -290,9 +358,7 @@ local function GetMoonStatus()
     local isFullMoon = false
     local sky = Lighting:FindFirstChildOfClass("Sky")
     local moonId = sky and tostring(sky.MoonTextureId or "") or ""
-    if string.find(moonId, "9709149431", 1, true) then
-        isFullMoon = true
-    end
+    if string.find(moonId, "9709149431", 1, true) then isFullMoon = true end
     local clockTime = Lighting.ClockTime
     local isNight = (clockTime >= 18 or clockTime < 5)
     local minsToNight = isNight and 0 or math.max(0, math.floor(18 - clockTime))
@@ -305,13 +371,9 @@ local function GetLeverStatus()
         for _, name in ipairs({ "TempleOfTime", "Lever", "PullLever", "ClockLever" }) do
             local found = map:FindFirstChild(name, true)
             if found then
-                if found:GetAttribute("Pulled") == true or found:GetAttribute("Activated") == true then
-                    return "Đã gạt"
-                end
+                if found:GetAttribute("Pulled") == true or found:GetAttribute("Activated") == true then return "Đã gạt" end
                 for _, d in ipairs(found:GetDescendants()) do
-                    if d:IsA("BoolValue") and d.Value == true then
-                        return "Đã gạt"
-                    end
+                    if d:IsA("BoolValue") and d.Value == true then return "Đã gạt" end
                 end
             end
         end
@@ -327,14 +389,8 @@ local function GetV4Progress()
     if type(raceData) == "table" then
         done = tonumber(raceData.Tier or raceData.Completed or 0) or 0
     end
-    local parts = {}
-    for i = 1, 3 do
-        local c = (seq[i] == "b") and "Red" or "Blue"
-        local st = (i <= done) and "OK" or "WAIT"
-        table.insert(parts, string.format("G%d:%s(%s)", i, c, st))
-    end
     local nextCode = seq[math.min(done + 1, 3)] or "a"
-    return done, (nextCode == "b") and "Red" or "Blue", table.concat(parts, " ")
+    return done, (nextCode == "b") and "Red" or "Blue"
 end
 
 -- =========================================================
@@ -342,11 +398,7 @@ end
 -- =========================================================
 local function FetchServers(cursor)
     local q = (cursor and cursor ~= "") and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
-    local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
-        game.PlaceId,
-        q
-    )
+    local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s", game.PlaceId, q)
     local ok, raw = pcall(function() return game:HttpGet(url) end)
     if not ok then return nil end
     local okJ, dec = pcall(function() return HttpService:JSONDecode(raw) end)
@@ -396,22 +448,18 @@ local function EnableDrag(frame, handle)
     local dragInput, startPos, startFramePos
 
     handle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             startPos = input.Position
             startFramePos = frame.Position
             input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                end
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
             end)
         end
     end)
 
     handle.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
         end
     end)
@@ -419,18 +467,13 @@ local function EnableDrag(frame, handle)
     UserInputService.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position - startPos
-            frame.Position = UDim2.new(
-                startFramePos.X.Scale,
-                startFramePos.X.Offset + delta.X,
-                startFramePos.Y.Scale,
-                startFramePos.Y.Offset + delta.Y
-            )
+            frame.Position = UDim2.new(startFramePos.X.Scale, startFramePos.X.Offset + delta.X, startFramePos.Y.Scale, startFramePos.Y.Offset + delta.Y)
         end
     end)
 end
 
 -- =========================================================
--- MENU NHỎ GỌN + SWITCH TOGGLE + SHOW UPGEAR NAME + KHO
+-- MENU NHỎ GỌN + SWITCH TOGGLE + TP TIKI/HYDRA/MISSION
 -- =========================================================
 local function BuildMenu()
     local pg = LocalPlayer:WaitForChild("PlayerGui")
@@ -455,7 +498,6 @@ local function BuildMenu()
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.Parent = pg
 
-    -- Nút bật/tắt menu dạng switch pill gọn
     local dock = Instance.new("TextButton")
     dock.Size = UDim2.new(0, 118, 0, 26)
     dock.Position = UDim2.new(0, 10, 0, 10)
@@ -489,7 +531,6 @@ local function BuildMenu()
     dockTxt.Parent = dock
     EnableDrag(dock, dock)
 
-    -- Khung menu nhỏ gọn (540 x 320)
     local bg = Instance.new("Frame")
     bg.Size = UDim2.new(0, 540, 0, 320)
     bg.Position = UDim2.new(0.5, -270, 0.5, -160)
@@ -505,20 +546,17 @@ local function BuildMenu()
 
     local bgScale = Instance.new("UIScale")
     bgScale.Parent = bg
-
     local function fitMenu()
         local cam = workspace.CurrentCamera
         if not cam then return end
         local vp = cam.ViewportSize
-        local sx = (vp.X - 18) / 540
-        local sy = (vp.Y - 18) / 320
-        bgScale.Scale = math.clamp(math.min(sx, sy), 0.45, 1.0)
+        bgScale.Scale = math.clamp(math.min((vp.X - 18) / 540, (vp.Y - 18) / 320), 0.45, 1.0)
     end
     fitMenu()
     workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(fitMenu)
 
     local dragBar = Instance.new("Frame")
-    dragBar.Size = UDim2.new(1, 0, 0, 58)
+    dragBar.Size = UDim2.new(1, 0, 0, 56)
     dragBar.BackgroundTransparency = 1
     dragBar.Parent = bg
     EnableDrag(bg, dragBar)
@@ -530,9 +568,7 @@ local function BuildMenu()
             BackgroundColor3 = vis and C_SW_ON or C_SW_OFF,
         }):Play()
     end
-    dock.MouseButton1Click:Connect(function()
-        setMenuVisible(not bg.Visible)
-    end)
+    dock.MouseButton1Click:Connect(function() setMenuVisible(not bg.Visible) end)
 
     local title = Instance.new("TextLabel")
     title.Size = UDim2.new(0, 210, 0, 24)
@@ -546,7 +582,7 @@ local function BuildMenu()
     title.Parent = bg
 
     local upGearTag = Instance.new("TextLabel")
-    upGearTag.Size = UDim2.new(0, 260, 0, 16)
+    upGearTag.Size = UDim2.new(0, 265, 0, 16)
     upGearTag.Position = UDim2.new(0, 12, 0, 32)
     upGearTag.BackgroundTransparency = 1
     upGearTag.TextColor3 = C_MUTE
@@ -573,7 +609,7 @@ local function BuildMenu()
     badgeText.Font = Enum.Font.GothamBold
     badgeText.TextSize = 9
     badgeText.TextWrapped = true
-    badgeText.Text = "00:00:00 | Lever: ...\nMoon: ... | Mirage: ..."
+    badgeText.Text = "00:00:00 | Lever: ...\nALL OFF | Mirage: ..."
     badgeText.Parent = badge
     uiRefs.badge = badgeText
 
@@ -621,7 +657,6 @@ local function BuildMenu()
         l.Parent = parent
     end
 
-    -- Switch toggle đẹp (viên trượt trái/phải)
     local function addSwitch(parent, label, getter, setter)
         local row = Instance.new("Frame")
         row.Size = UDim2.new(1, 0, 0, 24)
@@ -666,12 +701,8 @@ local function BuildMenu()
         local function refresh(instant)
             local on = getter()
             local dur = instant and 0 or 0.14
-            TweenService:Create(track, TweenInfo.new(dur), {
-                BackgroundColor3 = on and C_SW_ON or C_SW_OFF,
-            }):Play()
-            TweenService:Create(knob, TweenInfo.new(dur), {
-                Position = on and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6),
-            }):Play()
+            TweenService:Create(track, TweenInfo.new(dur), { BackgroundColor3 = on and C_SW_ON or C_SW_OFF }):Play()
+            TweenService:Create(knob, TweenInfo.new(dur), { Position = on and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6) }):Play()
         end
         refresh(true)
         table.insert(toggleRefreshers, function() refresh(false) end)
@@ -684,7 +715,7 @@ local function BuildMenu()
 
     local function addGearPicker(parent, idx, label)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 24)
+                row.Size = UDim2.new(1, 0, 0, 24)
         row.BackgroundColor3 = C_ROW
         row.BorderSizePixel = 0
         row.Parent = parent
@@ -768,49 +799,42 @@ local function BuildMenu()
         end)
     end
 
-    local function addInfo(parent, label, key, initText)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 22)
-        row.BackgroundColor3 = C_ROW_INFO
-        row.BorderSizePixel = 0
-        row.Parent = parent
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+    -- Hàng nút Teleport nhanh Tiki / Hydra / Mission
+    local tpRow = Instance.new("Frame")
+    tpRow.Size = UDim2.new(1, 0, 0, 24)
+    tpRow.BackgroundTransparency = 1
+    tpRow.Parent = leftCol
 
-        local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(0.45, -6, 1, 0)
-        t.Position = UDim2.new(0, 8, 0, 0)
-        t.BackgroundTransparency = 1
-        t.TextColor3 = C_MUTE
-        t.Font = Enum.Font.GothamBold
-        t.TextSize = 9
-        t.TextXAlignment = Enum.TextXAlignment.Left
-        t.Text = label
-        t.Parent = row
-
-        local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(0.53, -6, 1, 0)
-        v.Position = UDim2.new(0.46, 0, 0, 0)
-        v.BackgroundTransparency = 1
-        v.TextColor3 = C_GOLD
-        v.Font = Enum.Font.GothamBlack
-        v.TextSize = 9
-        v.TextXAlignment = Enum.TextXAlignment.Right
-        v.Text = initText
-        v.Parent = row
-        uiRefs[key] = v
+    local function makeTpBtn(txt, xScale, wScale, target)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(wScale, -2, 1, 0)
+        b.Position = UDim2.new(xScale, 0, 0, 0)
+        b.BackgroundColor3 = C_ROW
+        b.TextColor3 = C_GOLD
+        b.Font = Enum.Font.GothamBlack
+        b.TextSize = 9
+        b.Text = txt
+        b.Parent = tpRow
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+        local st = Instance.new("UIStroke")
+        st.Color = C_AMBER
+        st.Thickness = 1
+        st.Parent = b
+        b.MouseButton1Click:Connect(function() TeleportGate(target) end)
     end
+    makeTpBtn("TP Tiki", 0, 0.34, "Tiki")
+    makeTpBtn("TP Hydra", 0.34, 0.33, "Hydra")
+    makeTpBtn("TP Mission", 0.67, 0.33, "Mission")
 
     addSection(leftCol, "GEAR & HELP")
-        addGearPicker(leftCol, 1, "Gear 1")
+    addGearPicker(leftCol, 1, "Gear 1")
     addGearPicker(leftCol, 2, "Gear 2")
     addGearPicker(leftCol, 3, "Gear 3")
     addInput(leftCol, "UpGear", "MainUpGear", function() return cfg.Accounts.MainUpGear end, function(v) cfg.Accounts.MainUpGear = v end)
     addInput(leftCol, "Help 1", "Help1", function() return cfg.Accounts.Help1 end, function(v) cfg.Accounts.Help1 = v end)
     addInput(leftCol, "Help 2", "Help2", function() return cfg.Accounts.Help2 end, function(v) cfg.Accounts.Help2 = v end)
-    addInfo(leftCol, "Gạt cần", "lever", "Đang kiểm tra...")
-    addInfo(leftCol, "Thời gian treo", "uptime", "00:00:00")
 
-    addSection(rightCol, "BẬT / TẮT CHỨC NĂNG")
+    addSection(rightCol, "BẬT / TẮT (MẶC ĐỊNH TẮT)")
     addSwitch(rightCol, "Hop Full Moon (<5p)", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
     addSwitch(rightCol, "Hop Đảo Bí Ẩn", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
     addSwitch(rightCol, "Auto Trail", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
@@ -831,7 +855,7 @@ local function BuildMenu()
     invLbl.Font = Enum.Font.GothamBlack
     invLbl.TextSize = 10
     invLbl.TextXAlignment = Enum.TextXAlignment.Left
-    invLbl.Text = "KHO ĐỒ & TỘC"
+    invLbl.Text = "CHECK FULL & MAS 600"
     invLbl.Parent = invBar
 
     local scanBtn = Instance.new("TextButton")
@@ -846,7 +870,7 @@ local function BuildMenu()
     Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 3)
 
     local invBox = Instance.new("Frame")
-    invBox.Size = UDim2.new(1, 0, 0, 96)
+    invBox.Size = UDim2.new(1, 0, 0, 102)
     invBox.BackgroundColor3 = C_ROW_INFO
     invBox.BorderSizePixel = 0
     invBox.Parent = rightCol
@@ -877,9 +901,7 @@ local function BuildMenu()
     uiRefs.invText = invText
 
     local function refreshInv()
-        task.spawn(function()
-            invText.Text = ScanInventoryAndRaces()
-        end)
+        task.spawn(function() invText.Text = ScanFullStatus() end)
     end
     scanBtn.MouseButton1Click:Connect(refreshInv)
     refreshInv()
@@ -892,7 +914,7 @@ local function BuildMenu()
     footer.Font = Enum.Font.GothamBold
     footer.TextSize = 9
     footer.TextXAlignment = Enum.TextXAlignment.Left
-    footer.Text = "Kéo thanh trên để di chuyển · Bấm switch để bật/tắt · Đổi tên UpGear/Help xong bấm Enter"
+    footer.Text = "Mặc định TẮT tất cả khi vào game · Bấm TP Tiki/Hydra/Mission để dịch chuyển nhanh"
     footer.Parent = bg
 end
 
@@ -903,9 +925,7 @@ BuildMenu()
 -- =========================================================
 task.spawn(function()
     while task.wait(12) do
-        if cfg.Misc.AutoRandomFruit then
-            InvokeCommF("Cousin", "Buy")
-        end
+        if cfg.Misc.AutoRandomFruit then InvokeCommF("Cousin", "Buy") end
         if cfg.Misc.AutoStoreFruit then
             pcall(function()
                 for _, container in ipairs({ LocalPlayer.Backpack, LocalPlayer.Character }) do
@@ -933,7 +953,7 @@ task.spawn(function()
         local isFM, _, minsToNight = GetMoonStatus()
         local hasMirage = HasMirageIsland()
         local leverStatus = GetLeverStatus()
-        local trialsDone, nextGear, gearSummary = GetV4Progress()
+        local trialsDone, nextGear = GetV4Progress()
         local playerCount = #Players:GetPlayers()
         local maxP = cfg.HopSettings.MaxPlayers or 5
         local uptimeStr = FormatUptime(os.clock() - StartTime)
@@ -941,35 +961,25 @@ task.spawn(function()
         if uiRefs.upGearTag then
             uiRefs.upGearTag.Text = string.format("UpGear: %s (%s)", tostring(cfg.Accounts.MainUpGear), role)
         end
-        if uiRefs.uptime then uiRefs.uptime.Text = uptimeStr end
-        if uiRefs.lever then uiRefs.lever.Text = leverStatus end
         if uiRefs.badge then
             uiRefs.badge.Text = string.format(
-                "%s | Lever: %s\nMoon: %s | Mirage: %s | %s",
-                uptimeStr,
-                leverStatus,
-                isFM and "FULL" or (minsToNight .. "m"),
-                hasMirage and "YES" or "NO",
-                nextGear
+                "%s | Lever: %s\nMoon: %s | Mirage: %s | %d/3 %s",
+                uptimeStr, leverStatus, isFM and "FULL" or (minsToNight .. "m"),
+                hasMirage and "YES" or "NO", trialsDone, nextGear
             )
         end
 
-        for _, fn in ipairs(toggleRefreshers) do
-            pcall(fn)
-        end
+        for _, fn in ipairs(toggleRefreshers) do pcall(fn) end
 
         invTick = invTick + 2
         if invTick >= 25 and uiRefs.invText then
             invTick = 0
-            task.spawn(function()
-                uiRefs.invText.Text = ScanInventoryAndRaces()
-            end)
+            task.spawn(function() uiRefs.invText.Text = ScanFullStatus() end)
         end
 
         if role == "MainUpGear" then
             local needHopFull = cfg.HopSettings.AutoHopFullMoon and (
-                (not isFM and minsToNight > (cfg.HopSettings.NearFullMoonMins or 5))
-                or playerCount >= maxP
+                (not isFM and minsToNight > (cfg.HopSettings.NearFullMoonMins or 5)) or playerCount >= maxP
             )
             local needHopMirage = cfg.HopSettings.AutoHopMirage and (not hasMirage)
             if needHopFull or (not cfg.HopSettings.AutoHopFullMoon and needHopMirage) then
@@ -991,8 +1001,7 @@ task.spawn(function()
             elseif role == "MainUpGear" then
                 local seq = cfg.GearSequence or {"a", "a", "b"}
                 local nextCode = seq[math.min(trialsDone + 1, 3)] or "a"
-                local slot = (nextCode == "b") and "Red" or "Blue"
-                InvokeCommF("UpgradeRace", "Buy", slot)
+                InvokeCommF("UpgradeRace", "Buy", (nextCode == "b") and "Red" or "Blue")
             end
         end
 
