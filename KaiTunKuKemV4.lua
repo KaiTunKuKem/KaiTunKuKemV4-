@@ -410,7 +410,7 @@ local function BuildToggleMenu()
     badgeTitle.TextColor3 = C_BG
     badgeTitle.Font = Enum.Font.GothamBlack
     badgeTitle.TextSize = 13
-    badgeTitle.Text = "GDV LOWFAST 179"
+    badgeTitle.Text = "Ng Tuan Kiet"
     badgeTitle.Parent = badge
 
     local badgeText = Instance.new("TextLabel")
