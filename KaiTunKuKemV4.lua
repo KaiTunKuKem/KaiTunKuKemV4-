@@ -1,6 +1,6 @@
--- ==========================================
--- KAITUN AUTO UP RACE V4 - FULL MENU EDITION
--- ==========================================
+-- =========================================================
+-- KAITUN AUTO UP V4 - ALL-IN-ONE (POSTER 2-COLUMN MENU)
+-- =========================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
@@ -16,35 +16,44 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 local StartTime = os.clock()
 
+-- Cấu hình mặc định (giữ lại nếu đã có trong getgenv)
 getgenv().V4Config = getgenv().V4Config or {
     Accounts = {
         MainUpGear = "TenAccChinh_UpV4",
         Help1      = "TenAccPhu_1",
         Help2      = "TenAccPhu_2",
     },
-    GearSequence = {"a", "a", "b"},
+    GearSequence = {"a", "a", "b"}, -- a = Xanh (Blue), b = Đỏ (Red)
     HopSettings = {
-        MaxPlayers        = 5,
-        NearFullMoonMins  = 5,
-        HopDelay          = 5,
-        HopCooldown       = 12,
-        AutoHopFullMoon   = true,
-        AutoHopMirage     = true,
+        MaxPlayers       = 5,
+        NearFullMoonMins = 5,
+        HopDelay         = 5,
+        HopCooldown      = 12,
+        AutoHopFullMoon  = true,
+        AutoHopMirage    = true,
     },
     TrialSettings = {
-        AutoDoneTrial     = true,
-        AutoResetHelp     = true,
-        AutoTrainV4       = true,
+        AutoDoneTrial = true,
+        AutoResetHelp = true,
+        AutoTrainV4   = true,
     },
     Misc = {
-        AutoRandomFruit   = true,
-        AutoStoreFruit    = true,
+        AutoRandomFruit = true,
+        AutoStoreFruit  = true,
     },
 }
 
 local cfg = getgenv().V4Config
 local lastHopTick = 0
 local visitedJobs = { [game.JobId] = true }
+local uiRefs = {}
+
+-- =========================================================
+-- TIỆN ÍCH & KIỂM TRA TRẠNG THÁI GAME
+-- =========================================================
+local function Trim(s)
+    return string.match(tostring(s or ""), "^%s*(.-)%s*$")
+end
 
 local function FormatUptime(sec)
     sec = math.max(0, math.floor(sec))
@@ -63,8 +72,12 @@ local function GetRole()
 end
 
 local function HasMirageIsland()
-    local folders = { workspace:FindFirstChild("_WorldOrigin"), workspace:FindFirstChild("Map"), workspace }
-    for _, root in ipairs(folders) do
+    local roots = {
+        workspace:FindFirstChild("_WorldOrigin"),
+        workspace:FindFirstChild("Map"),
+        workspace,
+    }
+    for _, root in ipairs(roots) do
         if root then
             for _, obj in ipairs(root:GetDescendants()) do
                 local n = string.lower(obj.Name)
@@ -86,7 +99,6 @@ local function GetMoonStatus()
         isFullMoon = true
     end
 
-    -- Fallback kiểm tra thuộc tính/giá trị moon nếu game đổi texture
     local moonVal = Lighting:FindFirstChild("Moon") or ReplicatedStorage:FindFirstChild("Moon")
     if moonVal and (moonVal:IsA("StringValue") or moonVal:IsA("IntValue")) then
         local v = string.lower(tostring(moonVal.Value))
@@ -95,37 +107,27 @@ local function GetMoonStatus()
         end
     end
 
-    local clockTime = Lighting.ClockTime -- 0..24
+    local clockTime = Lighting.ClockTime
     local isNight = (clockTime >= 18 or clockTime < 5)
-    local minsUntilNight = 999
-
-    if isNight then
-        minsUntilNight = 0
-    elseif clockTime < 18 then
-        -- Ước lượng phút thực tế tới 18:00 (tùy chu kỳ server)
-        minsUntilNight = math.max(0, math.floor((18 - clockTime) * 1.0))
-    end
+    local minsUntilNight = isNight and 0 or math.max(0, math.floor(18 - clockTime))
 
     return isFullMoon, isNight, minsUntilNight
 end
 
 local function GetLeverStatus()
     local map = workspace:FindFirstChild("Map")
-    local candidates = {}
     if map then
         for _, name in ipairs({ "TempleOfTime", "Lever", "PullLever", "ClockLever" }) do
             local found = map:FindFirstChild(name, true)
-            if found then table.insert(candidates, found) end
-        end
-    end
-
-    for _, inst in ipairs(candidates) do
-        if inst:GetAttribute("Pulled") == true or inst:GetAttribute("Activated") == true then
-            return "Đã gạt"
-        end
-        for _, d in ipairs(inst:GetDescendants()) do
-            if d:IsA("BoolValue") and d.Value == true then
-                return "Đã gạt"
+            if found then
+                if found:GetAttribute("Pulled") == true or found:GetAttribute("Activated") == true then
+                    return "Đã gạt"
+                end
+                for _, d in ipairs(found:GetDescendants()) do
+                    if d:IsA("BoolValue") and d.Value == true then
+                        return "Đã gạt"
+                    end
+                end
             end
         end
     end
@@ -136,7 +138,6 @@ local function GetLeverStatus()
     if ok and res == true then
         return "Đã gạt"
     end
-
     return "Chưa gạt"
 end
 
@@ -157,15 +158,22 @@ local function GetV4Progress()
         local st = (i <= completedTrials) and "OK" or "WAIT"
         table.insert(parts, string.format("G%d:%s(%s)", i, color, st))
     end
-    return completedTrials, table.concat(parts, " ")
+
+    local nextCode = seq[math.min(completedTrials + 1, #seq)] or "a"
+    local nextGear = (nextCode == "b") and "Red" or "Blue"
+    return completedTrials, nextGear, table.concat(parts, " ")
 end
 
+-- =========================================================
+-- HOP SERVER (CÓ PHÂN TRANG, COOLDOWN & RETRY)
+-- =========================================================
 local function FetchPublicServers(cursor)
     local placeId = game.PlaceId
+    local q = (cursor and cursor ~= "") and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     local url = string.format(
         "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
         placeId,
-        cursor and cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+        q
     )
     local ok, raw = pcall(function()
         return game:HttpGet(url)
@@ -177,7 +185,7 @@ local function FetchPublicServers(cursor)
     return okJson and decoded or nil
 end
 
-local function HopServer(reason)
+local function HopServer()
     local now = os.clock()
     if now - lastHopTick < (cfg.HopSettings.HopCooldown or 12) then
         return
@@ -186,6 +194,7 @@ local function HopServer(reason)
 
     local maxP = cfg.HopSettings.MaxPlayers or 5
     local cursor = ""
+
     for _ = 1, 3 do
         local page = FetchPublicServers(cursor)
         if not page or type(page.data) ~= "table" then break end
@@ -208,149 +217,238 @@ local function HopServer(reason)
     end
 end
 
-TeleportService.TeleportInitFailed:Connect(function(_, _, _)
+TeleportService.TeleportInitFailed:Connect(function()
     lastHopTick = 0
     task.wait(2)
     if cfg.HopSettings.AutoHopFullMoon or cfg.HopSettings.AutoHopMirage then
-        HopServer("Retry")
+        HopServer()
     end
 end)
 
--- ==========================================
--- MENU POSTER 2 CỘT (CHỈNH HELP, TOGGLE, HUD)
--- ==========================================
-local uiRefs = {}
-
+-- =========================================================
+-- GIAO DIỆN POSTER 2 CỘT (DARK NAVY + GOLD)
+-- =========================================================
 local function BuildMenu()
     local pg = LocalPlayer:WaitForChild("PlayerGui")
     local old = pg:FindFirstChild("KaitunV4PosterUI")
     if old then old:Destroy() end
 
+    local C_BG       = Color3.fromRGB(7, 13, 34)
+    local C_ROW      = Color3.fromRGB(13, 27, 62)
+    local C_ROW_INFO = Color3.fromRGB(10, 20, 48)
+    local C_GOLD     = Color3.fromRGB(255, 200, 0)
+    local C_AMBER    = Color3.fromRGB(235, 118, 22)
+    local C_RED_TXT  = Color3.fromRGB(255, 68, 68)
+    local C_WHITE    = Color3.fromRGB(246, 248, 255)
+    local C_MUTE     = Color3.fromRGB(170, 192, 232)
+    local C_OK       = Color3.fromRGB(95, 255, 175)
+    local C_OFF      = Color3.fromRGB(255, 95, 95)
+
     local gui = Instance.new("ScreenGui")
     gui.Name = "KaitunV4PosterUI"
     gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.Parent = pg
 
+    local reopenBtn = Instance.new("TextButton")
+    reopenBtn.Size = UDim2.new(0, 156, 0, 36)
+    reopenBtn.Position = UDim2.new(0, 14, 0, 14)
+    reopenBtn.BackgroundColor3 = C_GOLD
+    reopenBtn.TextColor3 = C_BG
+    reopenBtn.Font = Enum.Font.GothamBlack
+    reopenBtn.TextSize = 12
+    reopenBtn.Text = "KAITUN V4 · MENU"
+    reopenBtn.Visible = false
+    reopenBtn.Parent = gui
+    Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 6)
+
     local bg = Instance.new("Frame")
-    bg.Size = UDim2.new(0, 780, 0, 470)
-    bg.Position = UDim2.new(0.5, -390, 0.5, -235)
-    bg.BackgroundColor3 = Color3.fromRGB(11, 18, 42)
+    bg.Size = UDim2.new(0, 860, 0, 500)
+    bg.Position = UDim2.new(0.5, -430, 0.5, -250)
+    bg.BackgroundColor3 = C_BG
     bg.BorderSizePixel = 0
     bg.Active = true
     bg.Draggable = true
     bg.Parent = gui
-    Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 10)
 
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(255, 204, 0)
-    stroke.Thickness = 1.6
-    stroke.Transparency = 0.25
-    stroke.Parent = bg
+    local bgScale = Instance.new("UIScale")
+    bgScale.Parent = bg
 
-    local tag = Instance.new("TextLabel")
-    tag.Size = UDim2.new(0, 105, 0, 22)
-    tag.Position = UDim2.new(0, 22, 0, 14)
-    tag.BackgroundColor3 = Color3.fromRGB(255, 196, 0)
-    tag.TextColor3 = Color3.fromRGB(12, 18, 40)
-    tag.Font = Enum.Font.GothamBlack
-    tag.TextSize = 11
-    tag.Text = "KAITUN V4"
-    tag.Parent = bg
-    Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 4)
+    local function fitMenu()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        bgScale.Scale = math.clamp(math.min((vp.X - 24) / 860, (vp.Y - 24) / 500), 0.45, 1.15)
+    end
+    fitMenu()
+    workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(fitMenu)
+
+    local namePill = Instance.new("Frame")
+    namePill.Size = UDim2.new(0, 132, 0, 22)
+    namePill.Position = UDim2.new(0, 24, 0, 14)
+    namePill.BackgroundColor3 = C_GOLD
+    namePill.BorderSizePixel = 0
+    namePill.Parent = bg
+    Instance.new("UICorner", namePill).CornerRadius = UDim.new(0, 4)
+
+    local namePillTxt = Instance.new("TextLabel")
+    namePillTxt.Size = UDim2.new(1, -8, 1, 0)
+    namePillTxt.Position = UDim2.new(0, 4, 0, 0)
+    namePillTxt.BackgroundTransparency = 1
+    namePillTxt.TextColor3 = C_BG
+    namePillTxt.Font = Enum.Font.GothamBlack
+    namePillTxt.TextSize = 11
+    namePillTxt.Text = "Ng Tuấn Kiệt"
+    namePillTxt.Parent = namePill
 
     local title = Instance.new("TextLabel")
-    title.Size = UDim2.new(0, 450, 0, 38)
-    title.Position = UDim2.new(0, 22, 0, 38)
+    title.Size = UDim2.new(0, 395, 0, 44)
+    title.Position = UDim2.new(0, 24, 0, 37)
     title.BackgroundTransparency = 1
-    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextColor3 = C_GOLD
     title.Font = Enum.Font.GothamBlack
-    title.TextSize = 28
+    title.TextSize = 34
     title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Text = "AUTO UP V4 · CONTROL"
+    title.Text = "AUTO UP V4"
     title.Parent = bg
 
-    local sub = Instance.new("TextLabel")
-    sub.Size = UDim2.new(0, 480, 0, 20)
-    sub.Position = UDim2.new(0, 22, 0, 76)
-    sub.BackgroundTransparency = 1
-    sub.TextColor3 = Color3.fromRGB(115, 215, 255)
-    sub.Font = Enum.Font.GothamMedium
-    sub.TextSize = 12
-    sub.TextXAlignment = Enum.TextXAlignment.Left
-    sub.Text = "Gear: a,a,b  |  Full Moon <5p  |  Mirage Hop  |  Lever HUD"
-    sub.Parent = bg
+    local subPill = Instance.new("Frame")
+    subPill.Size = UDim2.new(0, 148, 0, 30)
+    subPill.Position = UDim2.new(0, 424, 0, 45)
+    subPill.BackgroundColor3 = C_ROW_INFO
+    subPill.BorderSizePixel = 0
+    subPill.Parent = bg
+    Instance.new("UICorner", subPill).CornerRadius = UDim.new(0, 4)
+    local subStroke = Instance.new("UIStroke")
+    subStroke.Color = C_AMBER
+    subStroke.Thickness = 1.2
+    subStroke.Parent = subPill
+    local subPillTxt = Instance.new("TextLabel")
+    subPillTxt.Size = UDim2.new(1, -6, 1, 0)
+    subPillTxt.Position = UDim2.new(0, 3, 0, 0)
+    subPillTxt.BackgroundTransparency = 1
+    subPillTxt.TextColor3 = C_GOLD
+    subPillTxt.Font = Enum.Font.GothamBold
+    subPillTxt.TextSize = 12
+    subPillTxt.Text = "Gear a,a,b · Sync"
+    subPillTxt.Parent = subPill
+
+    local subLine = Instance.new("TextLabel")
+    subLine.Size = UDim2.new(0, 560, 0, 20)
+    subLine.Position = UDim2.new(0, 24, 0, 81)
+    subLine.BackgroundTransparency = 1
+    subLine.TextColor3 = C_MUTE
+    subLine.Font = Enum.Font.GothamMedium
+    subLine.TextSize = 12
+    subLine.TextXAlignment = Enum.TextXAlignment.Left
+    subLine.Text = "All Chức Năng Kaitun V4  ·  Full Moon <5p  ·  Mirage Hop  ·  Lever HUD"
+    subLine.Parent = bg
 
     local badge = Instance.new("Frame")
-    badge.Size = UDim2.new(0, 228, 0, 82)
-    badge.Position = UDim2.new(1, -250, 0, 18)
-    badge.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+    badge.Size = UDim2.new(0, 232, 0, 74)
+    badge.Position = UDim2.new(1, -276, 0, 22)
+    badge.BackgroundColor3 = C_GOLD
     badge.BorderSizePixel = 0
     badge.Parent = bg
     Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 6)
 
+    local badgeTitle = Instance.new("TextLabel")
+    badgeTitle.Size = UDim2.new(1, -10, 0, 20)
+    badgeTitle.Position = UDim2.new(0, 5, 0, 4)
+    badgeTitle.BackgroundTransparency = 1
+    badgeTitle.TextColor3 = C_BG
+    badgeTitle.Font = Enum.Font.GothamBlack
+    badgeTitle.TextSize = 13
+    badgeTitle.Text = "GDV LOWFAST 179"
+    badgeTitle.Parent = badge
+
     local badgeText = Instance.new("TextLabel")
-    badgeText.Size = UDim2.new(1, -10, 1, -10)
-    badgeText.Position = UDim2.new(0, 5, 0, 5)
+    badgeText.Size = UDim2.new(1, -10, 1, -26)
+    badgeText.Position = UDim2.new(0, 5, 0, 24)
     badgeText.BackgroundTransparency = 1
-    badgeText.TextColor3 = Color3.fromRGB(12, 18, 40)
+    badgeText.TextColor3 = C_BG
     badgeText.Font = Enum.Font.GothamBold
-    badgeText.TextSize = 11
+    badgeText.TextSize = 10
     badgeText.TextWrapped = true
-    badgeText.Text = "UPTIME: 00:00:00\nLEVER: ...\nMOON: ..."
+    badgeText.Text = "TIME: 00:00:00 | LEVER: ...\nMOON: ... | MIRAGE: ..."
     badgeText.Parent = badge
     uiRefs.badge = badgeText
 
+    local minBtn = Instance.new("TextButton")
+    minBtn.Size = UDim2.new(0, 26, 0, 26)
+    minBtn.Position = UDim2.new(1, -38, 0, 22)
+    minBtn.BackgroundColor3 = C_ROW
+    minBtn.TextColor3 = C_GOLD
+    minBtn.Font = Enum.Font.GothamBlack
+    minBtn.TextSize = 13
+    minBtn.Text = "—"
+    minBtn.Parent = bg
+    Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+    local minStroke = Instance.new("UIStroke")
+    minStroke.Color = C_GOLD
+    minStroke.Thickness = 1
+    minStroke.Parent = minBtn
+
+    minBtn.MouseButton1Click:Connect(function()
+        bg.Visible = false
+        reopenBtn.Visible = true
+    end)
+    reopenBtn.MouseButton1Click:Connect(function()
+        bg.Visible = true
+        reopenBtn.Visible = false
+    end)
+
     local function makeCol(x)
         local col = Instance.new("ScrollingFrame")
-        col.Size = UDim2.new(0, 360, 0, 290)
-        col.Position = UDim2.new(0, x, 0, 108)
+        col.Size = UDim2.new(0, 396, 0, 304)
+        col.Position = UDim2.new(0, x, 0, 110)
         col.BackgroundTransparency = 1
         col.ScrollBarThickness = 3
+        col.ScrollBarImageColor3 = C_GOLD
         col.CanvasSize = UDim2.new(0, 0, 0, 0)
         col.AutomaticCanvasSize = Enum.AutomaticSize.Y
         col.Parent = bg
 
         local layout = Instance.new("UIListLayout")
-        layout.Padding = UDim.new(0, 6)
+        layout.Padding = UDim.new(0, 5)
         layout.Parent = col
         return col
     end
 
-    local leftCol = makeCol(22)
-    local rightCol = makeCol(398)
+    local leftCol  = makeCol(24)
+    local rightCol = makeCol(440)
 
     local function addSection(parent, txt)
         local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 0, 20)
+        l.Size = UDim2.new(1, 0, 0, 22)
         l.BackgroundTransparency = 1
-        l.TextColor3 = Color3.fromRGB(255, 204, 0)
-        l.Font = Enum.Font.GothamBold
-        l.TextSize = 12
+        l.TextColor3 = C_GOLD
+        l.Font = Enum.Font.GothamBlack
+        l.TextSize = 13
         l.TextXAlignment = Enum.TextXAlignment.Left
         l.Text = txt
         l.Parent = parent
     end
 
-    local function addToggle(parent, label, desc, getter, setter, key)
+    local function addToggle(parent, label, desc, getter, setter)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 42)
-        row.BackgroundColor3 = Color3.fromRGB(22, 35, 76)
+        row.Size = UDim2.new(1, 0, 0, 38)
+        row.BackgroundColor3 = C_ROW
         row.BorderSizePixel = 0
         row.Parent = parent
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
 
         local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(0, 4, 1, -10)
-        bar.Position = UDim2.new(0, 6, 0, 5)
-        bar.BackgroundColor3 = Color3.fromRGB(0, 220, 255)
+        bar.Size = UDim2.new(0, 4, 1, 0)
+        bar.BackgroundColor3 = C_GOLD
         bar.BorderSizePixel = 0
         bar.Parent = row
 
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(0.68, -16, 0, 18)
-        t.Position = UDim2.new(0, 16, 0, 4)
+        t.Size = UDim2.new(0.72, -16, 0, 18)
+        t.Position = UDim2.new(0, 14, 0, 3)
         t.BackgroundTransparency = 1
-        t.TextColor3 = Color3.fromRGB(255, 255, 255)
+        t.TextColor3 = C_WHITE
         t.Font = Enum.Font.GothamBold
         t.TextSize = 12
         t.TextXAlignment = Enum.TextXAlignment.Left
@@ -358,10 +456,10 @@ local function BuildMenu()
         t.Parent = row
 
         local d = Instance.new("TextLabel")
-        d.Size = UDim2.new(0.7, -16, 0, 14)
-        d.Position = UDim2.new(0, 16, 0, 23)
+        d.Size = UDim2.new(0.72, -16, 0, 14)
+        d.Position = UDim2.new(0, 14, 0, 21)
         d.BackgroundTransparency = 1
-        d.TextColor3 = Color3.fromRGB(165, 188, 228)
+        d.TextColor3 = C_MUTE
         d.Font = Enum.Font.Gotham
         d.TextSize = 10
         d.TextXAlignment = Enum.TextXAlignment.Left
@@ -371,8 +469,8 @@ local function BuildMenu()
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.new(0, 74, 0, 26)
         btn.Position = UDim2.new(1, -82, 0.5, -13)
-        btn.BackgroundColor3 = Color3.fromRGB(14, 23, 52)
-        btn.Font = Enum.Font.GothamBold
+        btn.BackgroundColor3 = C_ROW_INFO
+        btn.Font = Enum.Font.GothamBlack
         btn.TextSize = 11
         btn.Parent = row
         Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
@@ -380,7 +478,7 @@ local function BuildMenu()
         local function refreshBtn()
             local on = getter()
             btn.Text = on and "ON" or "OFF"
-            btn.TextColor3 = on and Color3.fromRGB(80, 255, 160) or Color3.fromRGB(255, 110, 110)
+            btn.TextColor3 = on and C_OK or C_OFF
         end
         refreshBtn()
 
@@ -388,42 +486,40 @@ local function BuildMenu()
             setter(not getter())
             refreshBtn()
         end)
-        if key then uiRefs[key] = btn end
     end
 
     local function addInput(parent, label, placeholder, getter, setter)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 42)
-        row.BackgroundColor3 = Color3.fromRGB(22, 35, 76)
+        row.Size = UDim2.new(1, 0, 0, 38)
+        row.BackgroundColor3 = C_ROW
         row.BorderSizePixel = 0
         row.Parent = parent
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
 
         local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(0, 4, 1, -10)
-        bar.Position = UDim2.new(0, 6, 0, 5)
-        bar.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+        bar.Size = UDim2.new(0, 4, 1, 0)
+        bar.BackgroundColor3 = C_GOLD
         bar.BorderSizePixel = 0
         bar.Parent = row
 
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(0.42, -16, 1, 0)
-        t.Position = UDim2.new(0, 16, 0, 0)
+        t.Size = UDim2.new(0.36, -14, 1, 0)
+        t.Position = UDim2.new(0, 14, 0, 0)
         t.BackgroundTransparency = 1
-        t.TextColor3 = Color3.fromRGB(255, 255, 255)
+        t.TextColor3 = C_WHITE
         t.Font = Enum.Font.GothamBold
-        t.TextSize = 11
+        t.TextSize = 12
         t.TextXAlignment = Enum.TextXAlignment.Left
         t.Text = label
         t.Parent = row
 
         local box = Instance.new("TextBox")
-        box.Size = UDim2.new(0.56, -12, 0, 28)
-        box.Position = UDim2.new(0.44, 0, 0.5, -14)
-        box.BackgroundColor3 = Color3.fromRGB(12, 20, 46)
-        box.TextColor3 = Color3.fromRGB(255, 225, 110)
+        box.Size = UDim2.new(0.62, -10, 0, 26)
+        box.Position = UDim2.new(0.38, 0, 0.5, -13)
+        box.BackgroundColor3 = C_BG
+        box.TextColor3 = C_GOLD
         box.PlaceholderText = placeholder
-        box.Font = Enum.Font.GothamMedium
+        box.Font = Enum.Font.GothamBold
         box.TextSize = 11
         box.ClearTextOnFocus = false
         box.Text = tostring(getter() or "")
@@ -431,7 +527,7 @@ local function BuildMenu()
         Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
 
         box.FocusLost:Connect(function()
-            local val = string.match(box.Text, "^%s*(.-)%s*$")
+            local val = Trim(box.Text)
             if val ~= "" then
                 setter(val)
             else
@@ -442,17 +538,23 @@ local function BuildMenu()
 
     local function addInfo(parent, label, key, initText)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 36)
-        row.BackgroundColor3 = Color3.fromRGB(18, 29, 64)
+        row.Size = UDim2.new(1, 0, 0, 34)
+        row.BackgroundColor3 = C_ROW_INFO
         row.BorderSizePixel = 0
         row.Parent = parent
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 4, 1, 0)
+        bar.BackgroundColor3 = C_AMBER
+        bar.BorderSizePixel = 0
+        bar.Parent = row
 
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(0.52, -12, 1, 0)
-        t.Position = UDim2.new(0, 12, 0, 0)
+        t.Size = UDim2.new(0.42, -14, 1, 0)
+        t.Position = UDim2.new(0, 14, 0, 0)
         t.BackgroundTransparency = 1
-        t.TextColor3 = Color3.fromRGB(205, 220, 248)
+        t.TextColor3 = C_WHITE
         t.Font = Enum.Font.GothamBold
         t.TextSize = 11
         t.TextXAlignment = Enum.TextXAlignment.Left
@@ -460,11 +562,11 @@ local function BuildMenu()
         t.Parent = row
 
         local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(0.46, -12, 1, 0)
-        v.Position = UDim2.new(0.53, 0, 0, 0)
+        v.Size = UDim2.new(0.56, -12, 1, 0)
+        v.Position = UDim2.new(0.43, 0, 0, 0)
         v.BackgroundTransparency = 1
-        v.TextColor3 = Color3.fromRGB(255, 204, 0)
-        v.Font = Enum.Font.GothamBold
+        v.TextColor3 = C_GOLD
+        v.Font = Enum.Font.GothamBlack
         v.TextSize = 11
         v.TextXAlignment = Enum.TextXAlignment.Right
         v.Text = initText
@@ -472,44 +574,58 @@ local function BuildMenu()
         uiRefs[key] = v
     end
 
-    -- Cột trái: Chỉnh Help + Hop Full Moon & Mirage + Show Gạt cần & Thời gian treo
-    addSection(leftCol, "CHỈNH ACCOUNT HELP")
+    addSection(leftCol, "ACCOUNT HELP & HOP")
     addInput(leftCol, "Help 1", "Username Help1", function() return cfg.Accounts.Help1 end, function(v) cfg.Accounts.Help1 = v end)
     addInput(leftCol, "Help 2", "Username Help2", function() return cfg.Accounts.Help2 end, function(v) cfg.Accounts.Help2 = v end)
-
-    addSection(leftCol, "HOP SERVER & TRẠNG THÁI")
     addToggle(leftCol, "Hop Full Moon (<5p)", "Tự hop khi không phải Full Moon", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
     addToggle(leftCol, "Hop Đảo Bí Ẩn", "Tự hop tìm Mirage / Mystic Island", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
     addInfo(leftCol, "Gạt cần (Lever)", "lever", "Đang kiểm tra...")
     addInfo(leftCol, "Thời gian treo", "uptime", "00:00:00")
 
-    -- Cột phải: Auto Trail, Auto Train, Random/Store Fruit, Trial/Gear HUD
-    addSection(rightCol, "TRIAL & TRAIN V4")
-    addToggle(rightCol, "Auto Trail", "Tự vượt ải & reset Help khi xong", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
+    addSection(rightCol, "V4 - GEAR & FRUITS")
+    addToggle(rightCol, "Auto Trail", "Tự vượt ải & nhận slot", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
     addToggle(rightCol, "Auto Train V4", "Tự bật V4 / cày nộ acc UpV4", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
     addToggle(rightCol, "Auto Reset Help", "Reset Help1/2 khi xong Trial", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
-
-    addSection(rightCol, "FRUITS & TIẾN ĐỘ")
     addToggle(rightCol, "Auto Random Fruit", "Tự quay trái khi đủ điều kiện", function() return cfg.Misc.AutoRandomFruit end, function(v) cfg.Misc.AutoRandomFruit = v end)
     addToggle(rightCol, "Auto Store Fruit", "Tự cất trái vào rương", function() return cfg.Misc.AutoStoreFruit end, function(v) cfg.Misc.AutoStoreFruit = v end)
     addInfo(rightCol, "Trial / Gear", "gear", "0/3")
 
-    local footer = Instance.new("TextLabel")
-    footer.Size = UDim2.new(1, -44, 0, 32)
-    footer.Position = UDim2.new(0, 22, 1, -40)
-    footer.BackgroundTransparency = 1
-    footer.TextColor3 = Color3.fromRGB(255, 225, 130)
-    footer.Font = Enum.Font.GothamBold
-    footer.TextSize = 11
-    footer.Text = "SỬA TÊN HELP RỒI BẤM ENTER/RA KHỎI Ô ĐỂ LƯU · KÉO THANH TRÊN ĐỂ DI CHUYỂN MENU"
-    footer.Parent = bg
+    local footerLeft = Instance.new("TextLabel")
+    footerLeft.Size = UDim2.new(0, 560, 0, 44)
+    footerLeft.Position = UDim2.new(0, 24, 1, -56)
+    footerLeft.BackgroundTransparency = 1
+    footerLeft.TextColor3 = C_RED_TXT
+    footerLeft.Font = Enum.Font.GothamBlack
+    footerLeft.TextSize = 11
+    footerLeft.TextXAlignment = Enum.TextXAlignment.Left
+    footerLeft.TextWrapped = true
+    footerLeft.Text = "SỬA XONG TÊN HELP NHỚ BẤM ENTER/RA KHỎI Ô · KÉO THANH TRÊN ĐỂ DI CHUYỂN\nĐỂ ĐÚNG JOBID KHI HELP VÀO TRIAL · NHẤN [—] ĐỂ THU GỌN MENU"
+    footerLeft.Parent = bg
+
+    local footerPill = Instance.new("Frame")
+    footerPill.Size = UDim2.new(0, 232, 0, 34)
+    footerPill.Position = UDim2.new(1, -256, 1, -50)
+    footerPill.BackgroundColor3 = C_GOLD
+    footerPill.BorderSizePixel = 0
+    footerPill.Parent = bg
+    Instance.new("UICorner", footerPill).CornerRadius = UDim.new(0, 16)
+
+    local footerPillTxt = Instance.new("TextLabel")
+    footerPillTxt.Size = UDim2.new(1, -12, 1, 0)
+    footerPillTxt.Position = UDim2.new(0, 6, 0, 0)
+    footerPillTxt.BackgroundTransparency = 1
+    footerPillTxt.TextColor3 = C_BG
+    footerPillTxt.Font = Enum.Font.GothamBlack
+    footerPillTxt.TextSize = 11
+    footerPillTxt.Text = "Bao Band 3 ngày hoàn 70%"
+    footerPillTxt.Parent = footerPill
 end
 
 BuildMenu()
 
--- ==========================================
--- VÒNG LẶP AUTO RANDOM & AUTO STORE FRUIT
--- ==========================================
+-- =========================================================
+-- VÒNG LẶP AUTO RANDOM & STORE FRUIT
+-- =========================================================
 task.spawn(function()
     while task.wait(12) do
         if cfg.Misc.AutoRandomFruit then
@@ -534,34 +650,34 @@ task.spawn(function()
     end
 end)
 
--- ==========================================
+-- =========================================================
 -- VÒNG LẶP CHÍNH: HOP, TRIAL, TRAIN & HUD
--- ==========================================
+-- =========================================================
 task.spawn(function()
     while task.wait(2) do
         local role = GetRole()
-        local isFM, isNight, minsToNight = GetMoonStatus()
+        local isFM, _, minsToNight = GetMoonStatus()
         local hasMirage = HasMirageIsland()
         local leverStatus = GetLeverStatus()
-        local trialsDone, gearText = GetV4Progress()
+        local trialsDone, nextGear, gearSummary = GetV4Progress()
         local playerCount = #Players:GetPlayers()
         local maxP = cfg.HopSettings.MaxPlayers or 5
         local uptimeStr = FormatUptime(os.clock() - StartTime)
 
         if uiRefs.uptime then uiRefs.uptime.Text = uptimeStr end
         if uiRefs.lever then uiRefs.lever.Text = leverStatus end
-        if uiRefs.gear then uiRefs.gear.Text = string.format("%d/3 (%s)", trialsDone, gearText) end
+        if uiRefs.gear then uiRefs.gear.Text = string.format("%d/3 (%s)", trialsDone, nextGear) end
         if uiRefs.badge then
             uiRefs.badge.Text = string.format(
-                "TIME: %s\nLEVER: %s\nMOON: %s | MIRAGE: %s",
+                "TIME: %s | LEVER: %s\nMOON: %s | MIRAGE: %s | %s",
                 uptimeStr,
                 leverStatus,
                 isFM and "FULL" or (minsToNight .. "m"),
-                hasMirage and "YES" or "NO"
+                hasMirage and "YES" or "NO",
+                gearSummary
             )
         end
 
-        -- Hop server Full Moon / Mirage (sửa lỗi không hop)
         if role == "MainUpGear" then
             local needHopFull = cfg.HopSettings.AutoHopFullMoon and (
                 (not isFM and minsToNight > (cfg.HopSettings.NearFullMoonMins or 5))
@@ -570,11 +686,10 @@ task.spawn(function()
             local needHopMirage = cfg.HopSettings.AutoHopMirage and (not hasMirage)
 
             if needHopFull or (not cfg.HopSettings.AutoHopFullMoon and needHopMirage) then
-                HopServer("AutoHop")
+                HopServer()
             end
         end
 
-        -- Auto Trail & Auto Reset Help
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local inTrial = hrp and (hrp.Position.Y > 2500)
@@ -596,7 +711,6 @@ task.spawn(function()
             end
         end
 
-        -- Auto Train V4
         if role == "MainUpGear" and not inTrial and cfg.TrialSettings.AutoTrainV4 then
             pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
