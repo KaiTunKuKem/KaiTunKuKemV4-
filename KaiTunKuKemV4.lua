@@ -1,36 +1,37 @@
 -- =========================================================
--- KAITUN AUTO UP V4 - ALL-IN-ONE (POSTER 2-COLUMN MENU)
+-- KAITUN AUTO UP V4 - FULL TOGGLE MENU (ALL-IN-ONE)
 -- =========================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
-task.wait(3)
+task.wait(2)
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
 local StartTime = os.clock()
 
--- Cấu hình mặc định (giữ lại nếu đã có trong getgenv)
+-- Cấu hình chung (giữ nếu đã có trong getgenv)
 getgenv().V4Config = getgenv().V4Config or {
     Accounts = {
-        MainUpGear = "TenAccChinh_UpV4",
-        Help1      = "TenAccPhu_1",
-        Help2      = "TenAccPhu_2",
+        MainUpGear = "MainUpGear",
+        Help1      = "Help1",
+        Help2      = "Help2",
     },
-    GearSequence = {"a", "a", "b"}, -- a = Xanh (Blue), b = Đỏ (Red)
+    GearSequence = {"a", "a", "b"}, -- a = Blue, b = Red
     HopSettings = {
-        MaxPlayers       = 5,
-        NearFullMoonMins = 5,
-        HopDelay         = 5,
-        HopCooldown      = 12,
-        AutoHopFullMoon  = true,
-        AutoHopMirage    = true,
+        MaxPlayers      = 5,
+        NearFullMoonMin = 5,
+        HopDelay        = 5,
+        HopCooldown     = 12,
+        AutoHopFullMoon = true,
+        AutoHopMirage   = true,
     },
     TrialSettings = {
         AutoDoneTrial = true,
@@ -48,8 +49,19 @@ local lastHopTick = 0
 local visitedJobs = { [game.JobId] = true }
 local uiRefs = {}
 
+-- Xóa HUD cũ nếu có file cũ chạy chồng
+pcall(function()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, name in ipairs({ "KaitunV4HUD", "KaitunV4PosterMenu", "KaitunV4PosterUI" }) do
+            local old = pg:FindFirstChild(name)
+            if old then old:Destroy() end
+        end
+    end
+end)
+
 -- =========================================================
--- TIỆN ÍCH & KIỂM TRA TRẠNG THÁI GAME
+-- TIỆN ÍCH & KIỂM TRA TRẠNG THÁI
 -- =========================================================
 local function Trim(s)
     return string.match(tostring(s or ""), "^%s*(.-)%s*$")
@@ -64,10 +76,10 @@ local function FormatUptime(sec)
 end
 
 local function GetRole()
-    local myName = LocalPlayer.Name
-    if myName == cfg.Accounts.MainUpGear then return "MainUpGear" end
-    if myName == cfg.Accounts.Help1 then return "Help1" end
-    if myName == cfg.Accounts.Help2 then return "Help2" end
+    local name = LocalPlayer.Name
+    if name == cfg.Accounts.MainUpGear then return "MainUpGear" end
+    if name == cfg.Accounts.Help1 then return "Help1" end
+    if name == cfg.Accounts.Help2 then return "Help2" end
     return "Unknown"
 end
 
@@ -94,7 +106,6 @@ local function GetMoonStatus()
     local isFullMoon = false
     local sky = Lighting:FindFirstChildOfClass("Sky")
     local moonId = sky and tostring(sky.MoonTextureId or "") or ""
-
     if string.find(moonId, "9709149431", 1, true) then
         isFullMoon = true
     end
@@ -109,9 +120,8 @@ local function GetMoonStatus()
 
     local clockTime = Lighting.ClockTime
     local isNight = (clockTime >= 18 or clockTime < 5)
-    local minsUntilNight = isNight and 0 or math.max(0, math.floor(18 - clockTime))
-
-    return isFullMoon, isNight, minsUntilNight
+    local minsToNight = isNight and 0 or math.max(0, math.floor(18 - clockTime))
+    return isFullMoon, isNight, minsToNight
 end
 
 local function GetLeverStatus()
@@ -131,74 +141,58 @@ local function GetLeverStatus()
             end
         end
     end
-
     local ok, res = pcall(function()
         return ReplicatedStorage.Remotes.CommF_:InvokeServer("CheckTempleDoor")
     end)
-    if ok and res == true then
-        return "Đã gạt"
-    end
+    if ok and res == true then return "Đã gạt" end
     return "Chưa gạt"
 end
 
 local function GetV4Progress()
-    local completedTrials = 0
+    local done = 0
     local seq = cfg.GearSequence or {"a", "a", "b"}
-
     local ok, raceData = pcall(function()
         return ReplicatedStorage.Remotes.CommF_:InvokeServer("UpgradeRace", "Check")
     end)
     if ok and type(raceData) == "table" then
-        completedTrials = tonumber(raceData.Tier or raceData.Completed or 0) or 0
+        done = tonumber(raceData.Tier or raceData.Completed or 0) or 0
     end
-
     local parts = {}
     for i = 1, #seq do
-        local color = (seq[i] == "b") and "Red" or "Blue"
-        local st = (i <= completedTrials) and "OK" or "WAIT"
-        table.insert(parts, string.format("G%d:%s(%s)", i, color, st))
+        local c = (seq[i] == "b") and "Red" or "Blue"
+        local st = (i <= done) and "OK" or "WAIT"
+        table.insert(parts, string.format("G%d:%s(%s)", i, c, st))
     end
-
-    local nextCode = seq[math.min(completedTrials + 1, #seq)] or "a"
-    local nextGear = (nextCode == "b") and "Red" or "Blue"
-    return completedTrials, nextGear, table.concat(parts, " ")
+    local nextCode = seq[math.min(done + 1, #seq)] or "a"
+    return done, (nextCode == "b") and "Red" or "Blue", table.concat(parts, " ")
 end
 
 -- =========================================================
--- HOP SERVER (CÓ PHÂN TRANG, COOLDOWN & RETRY)
+-- HOP SERVER
 -- =========================================================
-local function FetchPublicServers(cursor)
-    local placeId = game.PlaceId
+local function FetchServers(cursor)
     local q = (cursor and cursor ~= "") and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     local url = string.format(
         "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
-        placeId,
+        game.PlaceId,
         q
     )
-    local ok, raw = pcall(function()
-        return game:HttpGet(url)
-    end)
+    local ok, raw = pcall(function() return game:HttpGet(url) end)
     if not ok then return nil end
-    local okJson, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    return okJson and decoded or nil
+    local okJ, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+    return okJ and dec or nil
 end
 
 local function HopServer()
     local now = os.clock()
-    if now - lastHopTick < (cfg.HopSettings.HopCooldown or 12) then
-        return
-    end
+    if now - lastHopTick < (cfg.HopSettings.HopCooldown or 12) then return end
     lastHopTick = now
 
     local maxP = cfg.HopSettings.MaxPlayers or 5
     local cursor = ""
-
     for _ = 1, 3 do
-        local page = FetchPublicServers(cursor)
+        local page = FetchServers(cursor)
         if not page or type(page.data) ~= "table" then break end
-
         for _, srv in ipairs(page.data) do
             local id = tostring(srv.id or "")
             local playing = tonumber(srv.playing or 999) or 999
@@ -211,7 +205,6 @@ local function HopServer()
                 return
             end
         end
-
         cursor = tostring(page.nextPageCursor or "")
         if cursor == "" then break end
     end
@@ -226,12 +219,51 @@ TeleportService.TeleportInitFailed:Connect(function()
 end)
 
 -- =========================================================
--- GIAO DIỆN POSTER 2 CỘT (DARK NAVY + GOLD)
+-- KÉO THẢ MƯỢT (TOUCH + MOUSE)
 -- =========================================================
-local function BuildMenu()
+local function EnableDrag(frame, handle)
+    local dragging = false
+    local dragInput, startPos, startFramePos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            startPos = input.Position
+            startFramePos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - startPos
+            frame.Position = UDim2.new(
+                startFramePos.X.Scale,
+                startFramePos.X.Offset + delta.X,
+                startFramePos.Y.Scale,
+                startFramePos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- =========================================================
+-- MENU BẬT/TẮT POSTER 2 CỘT
+-- =========================================================
+local function BuildToggleMenu()
     local pg = LocalPlayer:WaitForChild("PlayerGui")
-    local old = pg:FindFirstChild("KaitunV4PosterUI")
-    if old then old:Destroy() end
 
     local C_BG       = Color3.fromRGB(7, 13, 34)
     local C_ROW      = Color3.fromRGB(13, 27, 62)
@@ -245,31 +277,32 @@ local function BuildMenu()
     local C_OFF      = Color3.fromRGB(255, 95, 95)
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "KaitunV4PosterUI"
+    gui.Name = "KaitunV4ToggleMenu"
     gui.ResetOnSpawn = false
+    gui.DisplayOrder = 999999
+    gui.IgnoreGuiInset = true
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.Parent = pg
 
-    local reopenBtn = Instance.new("TextButton")
-    reopenBtn.Size = UDim2.new(0, 156, 0, 36)
-    reopenBtn.Position = UDim2.new(0, 14, 0, 14)
-    reopenBtn.BackgroundColor3 = C_GOLD
-    reopenBtn.TextColor3 = C_BG
-    reopenBtn.Font = Enum.Font.GothamBlack
-    reopenBtn.TextSize = 12
-    reopenBtn.Text = "KAITUN V4 · MENU"
-    reopenBtn.Visible = false
-    reopenBtn.Parent = gui
-    Instance.new("UICorner", reopenBtn).CornerRadius = UDim.new(0, 6)
+    -- Nút nổi bật/tắt menu luôn có sẵn
+    local floatToggle = Instance.new("TextButton")
+    floatToggle.Size = UDim2.new(0, 148, 0, 34)
+    floatToggle.Position = UDim2.new(0, 14, 0, 14)
+    floatToggle.BackgroundColor3 = C_GOLD
+    floatToggle.TextColor3 = C_BG
+    floatToggle.Font = Enum.Font.GothamBlack
+    floatToggle.TextSize = 11
+    floatToggle.Text = "MENU V4: MỞ"
+    floatToggle.Parent = gui
+    Instance.new("UICorner", floatToggle).CornerRadius = UDim.new(0, 6)
 
     local bg = Instance.new("Frame")
     bg.Size = UDim2.new(0, 860, 0, 500)
     bg.Position = UDim2.new(0.5, -430, 0.5, -250)
     bg.BackgroundColor3 = C_BG
     bg.BorderSizePixel = 0
-    bg.Active = true
-    bg.Draggable = true
     bg.Parent = gui
+    Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 10)
 
     local bgScale = Instance.new("UIScale")
     bgScale.Parent = bg
@@ -278,11 +311,28 @@ local function BuildMenu()
         local cam = workspace.CurrentCamera
         if not cam then return end
         local vp = cam.ViewportSize
-        bgScale.Scale = math.clamp(math.min((vp.X - 24) / 860, (vp.Y - 24) / 500), 0.45, 1.15)
+        bgScale.Scale = math.clamp(math.min((vp.X - 24) / 860, (vp.Y - 24) / 500), 0.42, 1.15)
     end
     fitMenu()
     workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(fitMenu)
 
+    -- Thanh kéo đầu menu
+    local dragBar = Instance.new("Frame")
+    dragBar.Size = UDim2.new(1, 0, 0, 104)
+    dragBar.BackgroundTransparency = 1
+    dragBar.Parent = bg
+    EnableDrag(bg, dragBar)
+
+    local function setMenuVisible(vis)
+        bg.Visible = vis
+        floatToggle.Text = vis and "MENU V4: MỞ" or "MENU V4: TẮT"
+    end
+
+    floatToggle.MouseButton1Click:Connect(function()
+        setMenuVisible(not bg.Visible)
+    end)
+
+    -- Header
     local namePill = Instance.new("Frame")
     namePill.Size = UDim2.new(0, 132, 0, 22)
     namePill.Position = UDim2.new(0, 24, 0, 14)
@@ -323,6 +373,7 @@ local function BuildMenu()
     subStroke.Color = C_AMBER
     subStroke.Thickness = 1.2
     subStroke.Parent = subPill
+
     local subPillTxt = Instance.new("TextLabel")
     subPillTxt.Size = UDim2.new(1, -6, 1, 0)
     subPillTxt.Position = UDim2.new(0, 3, 0, 0)
@@ -341,7 +392,7 @@ local function BuildMenu()
     subLine.Font = Enum.Font.GothamMedium
     subLine.TextSize = 12
     subLine.TextXAlignment = Enum.TextXAlignment.Left
-    subLine.Text = "All Chức Năng Kaitun V4  ·  Full Moon <5p  ·  Mirage Hop  ·  Lever HUD"
+    subLine.Text = "Toggle Control  ·  Full Moon <5p  ·  Mirage Hop  ·  Lever HUD"
     subLine.Parent = bg
 
     local badge = Instance.new("Frame")
@@ -390,12 +441,7 @@ local function BuildMenu()
     minStroke.Parent = minBtn
 
     minBtn.MouseButton1Click:Connect(function()
-        bg.Visible = false
-        reopenBtn.Visible = true
-    end)
-    reopenBtn.MouseButton1Click:Connect(function()
-        bg.Visible = true
-        reopenBtn.Visible = false
+        setMenuVisible(false)
     end)
 
     local function makeCol(x)
@@ -475,16 +521,16 @@ local function BuildMenu()
         btn.Parent = row
         Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
 
-        local function refreshBtn()
+        local function refresh()
             local on = getter()
             btn.Text = on and "ON" or "OFF"
             btn.TextColor3 = on and C_OK or C_OFF
         end
-        refreshBtn()
+        refresh()
 
         btn.MouseButton1Click:Connect(function()
             setter(not getter())
-            refreshBtn()
+            refresh()
         end)
     end
 
@@ -528,11 +574,7 @@ local function BuildMenu()
 
         box.FocusLost:Connect(function()
             local val = Trim(box.Text)
-            if val ~= "" then
-                setter(val)
-            else
-                box.Text = tostring(getter() or "")
-            end
+            if val ~= "" then setter(val) else box.Text = tostring(getter() or "") end
         end)
     end
 
@@ -577,17 +619,17 @@ local function BuildMenu()
     addSection(leftCol, "ACCOUNT HELP & HOP")
     addInput(leftCol, "Help 1", "Username Help1", function() return cfg.Accounts.Help1 end, function(v) cfg.Accounts.Help1 = v end)
     addInput(leftCol, "Help 2", "Username Help2", function() return cfg.Accounts.Help2 end, function(v) cfg.Accounts.Help2 = v end)
-    addToggle(leftCol, "Hop Full Moon (<5p)", "Tự hop khi không phải Full Moon", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
-    addToggle(leftCol, "Hop Đảo Bí Ẩn", "Tự hop tìm Mirage / Mystic Island", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
+    addToggle(leftCol, "Hop Full Moon (<5p)", "Bật/tắt hop Full Moon", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
+    addToggle(leftCol, "Hop Đảo Bí Ẩn", "Bật/tắt hop Mirage / Mystic", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
     addInfo(leftCol, "Gạt cần (Lever)", "lever", "Đang kiểm tra...")
     addInfo(leftCol, "Thời gian treo", "uptime", "00:00:00")
 
     addSection(rightCol, "V4 - GEAR & FRUITS")
-    addToggle(rightCol, "Auto Trail", "Tự vượt ải & nhận slot", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
-    addToggle(rightCol, "Auto Train V4", "Tự bật V4 / cày nộ acc UpV4", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
-    addToggle(rightCol, "Auto Reset Help", "Reset Help1/2 khi xong Trial", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
-    addToggle(rightCol, "Auto Random Fruit", "Tự quay trái khi đủ điều kiện", function() return cfg.Misc.AutoRandomFruit end, function(v) cfg.Misc.AutoRandomFruit = v end)
-    addToggle(rightCol, "Auto Store Fruit", "Tự cất trái vào rương", function() return cfg.Misc.AutoStoreFruit end, function(v) cfg.Misc.AutoStoreFruit = v end)
+    addToggle(rightCol, "Auto Trail", "Bật/tắt auto Trial", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
+    addToggle(rightCol, "Auto Train V4", "Bật/tắt auto train V4", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
+    addToggle(rightCol, "Auto Reset Help", "Bật/tắt reset Help", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
+    addToggle(rightCol, "Auto Random Fruit", "Bật/tắt random trái", function() return cfg.Misc.AutoRandomFruit end, function(v) cfg.Misc.AutoRandomFruit = v end)
+    addToggle(rightCol, "Auto Store Fruit", "Bật/tắt cất trái", function() return cfg.Misc.AutoStoreFruit end, function(v) cfg.Misc.AutoStoreFruit = v end)
     addInfo(rightCol, "Trial / Gear", "gear", "0/3")
 
     local footerLeft = Instance.new("TextLabel")
@@ -599,7 +641,7 @@ local function BuildMenu()
     footerLeft.TextSize = 11
     footerLeft.TextXAlignment = Enum.TextXAlignment.Left
     footerLeft.TextWrapped = true
-    footerLeft.Text = "SỬA XONG TÊN HELP NHỚ BẤM ENTER/RA KHỎI Ô · KÉO THANH TRÊN ĐỂ DI CHUYỂN\nĐỂ ĐÚNG JOBID KHI HELP VÀO TRIAL · NHẤN [—] ĐỂ THU GỌN MENU"
+    footerLeft.Text = "SỬA XONG TÊN HELP NHỚ BẤM ENTER/RA KHỎI Ô · KÉO THANH TRÊN ĐỂ DI CHUYỂN\nDÙNG NÚT MENU V4: MỞ/TẮT ĐỂ BẬT TẮT NHANH · ĐÚNG JOBID KHI HELP VÀO TRIAL"
     footerLeft.Parent = bg
 
     local footerPill = Instance.new("Frame")
@@ -621,7 +663,7 @@ local function BuildMenu()
     footerPillTxt.Parent = footerPill
 end
 
-BuildMenu()
+BuildToggleMenu()
 
 -- =========================================================
 -- VÒNG LẶP AUTO RANDOM & STORE FRUIT
@@ -680,11 +722,10 @@ task.spawn(function()
 
         if role == "MainUpGear" then
             local needHopFull = cfg.HopSettings.AutoHopFullMoon and (
-                (not isFM and minsToNight > (cfg.HopSettings.NearFullMoonMins or 5))
+                (not isFM and minsToNight > (cfg.HopSettings.NearFullMoonMin or 5))
                 or playerCount >= maxP
             )
             local needHopMirage = cfg.HopSettings.AutoHopMirage and (not hasMirage)
-
             if needHopFull or (not cfg.HopSettings.AutoHopFullMoon and needHopMirage) then
                 HopServer()
             end
