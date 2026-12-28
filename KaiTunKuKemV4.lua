@@ -27,10 +27,10 @@ getgenv().V4Config = {
     },
     GearSequence = {"a", "a", "b"}, -- a = Blue, b = Red
     HopSettings = {
-        MaxPlayers       = 5,
-        NearFullMoonMins = 5,
-        HopDelay         = 5,
-        HopCooldown      = 14,
+        MaxPlayers       = 10,
+        NearFullMoonMins = 1,
+        HopDelay         = 1,
+        HopCooldown      = 1,
         AutoHopFullMoon  = false,
         AutoHopMirage    = false,
     },
@@ -40,7 +40,7 @@ getgenv().V4Config = {
         AutoTrainV4   = false,
     },
     Misc = {
-        AutoRandomFruit = false,
+        AutoRandomFruit = true,
         AutoStoreFruit  = false,
     },
 }
@@ -86,8 +86,8 @@ end
 local function GetRole()
     local name = LocalPlayer.Name
     if name == cfg.Accounts.MainUpGear then return "MainUpGear" end
-    if name == cfg.Accounts.Help1 then return "Help1" end
-    if name == cfg.Accounts.Help2 then return "Help2" end
+    if name == cfg.Accounts.Help1 then return "ACC HELP1" end
+    if name == cfg.Accounts.Help2 then return "ACC HELP2" end
     return "Unknown"
 end
 
