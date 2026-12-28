@@ -1,5 +1,5 @@
 -- =========================================================
--- KAITUN AUTO UP V4 - RACE TRIAL + FAST ATTACK + RARITY SCAN
+-- KAITUN AUTO UP V4 - TWEEN 150 & INVENTORY-ONLY SCANNER
 -- =========================================================
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -26,14 +26,6 @@ getgenv().V4Config = getgenv().V4Config or {
         Help1      = "Help1",
         Help2      = "Help2",
     },
-    Handover = {
-        CustomerName = "",
-        AccountName  = LocalPlayer.Name,
-        Race         = "Auto",
-        Price        = "",
-        BoosterName  = "",
-        Status       = "Chưa hoàn thành",
-    },
     GearSequence = {"a", "a", "b", "a", "b"},
     HopSettings = {
         MaxPlayers       = 5,
@@ -46,10 +38,10 @@ getgenv().V4Config = getgenv().V4Config or {
         SyncHelpJobId    = true,
     },
     TrialSettings = {
-        AutoDoneTrial  = false, -- Lên cây cổ thụ -> vào đúng cửa Trial theo tộc -> Fast Attack
-        AutoResetHelp  = false,
-        AutoTrainV4    = false,
-        FastAttackCPS  = 12,
+        AutoDoneTrial = false, -- Bay chậm 150 lên Cây cổ thụ -> vào cửa tộc
+        TweenSpeed    = 150,   -- Tốc độ bay 150 studs/s
+        AutoResetHelp = false,
+        AutoTrainV4   = false,
     },
     Scanner = {
         RarityFilter = "Mythical", -- All | Mythical | Legendary | Rare | Uncommon | Common
@@ -66,6 +58,7 @@ local lastHopTick = 0
 local lastRollTick = 0
 local rollCooldownUntil = 0
 local hopBusy = false
+local activeTween = nil
 local visitedJobs = { [game.JobId] = true }
 local uiRefs = {}
 local toggleRefreshers = {}
@@ -85,13 +78,13 @@ local RARITY_MAP = {
     ["blizzard"] = "Legendary", ["sound"] = "Legendary", ["pain"] = "Legendary",
     ["phoenix"] = "Legendary", ["love"] = "Legendary", ["spider"] = "Legendary",
     ["quake"] = "Legendary", ["magma"] = "Legendary", ["light"] = "Legendary",
-    ["tushita"] = "Legendary", ["yaru"] = "Legendary", ["yama"] = "Legendary",
-    ["buddy sword"] = "Legendary", ["midnight blade"] = "Legendary", ["spikey trident"] = "Legendary",
+    ["tushita"] = "Legendary", ["yama"] = "Legendary", ["buddy sword"] = "Legendary",
+    ["midnight blade"] = "Legendary", ["spikey trident"] = "Legendary",
     ["kabucha"] = "Legendary", ["bizarre rifle"] = "Legendary", ["acidum rifle"] = "Legendary",
     ["venom bow"] = "Legendary", ["serpent bow"] = "Legendary",
     -- Rare
     ["ice"] = "Rare", ["sand"] = "Rare", ["dark"] = "Rare", ["diamond"] = "Rare",
-    ["rubber"] = "Rare", ["barrier"] = "Rare", ["ghost"] = "Rare", ["falcon"] = "Rare",
+    ["rubber"] = "Rare", ["barrier"] = "Rare", ["ghost"] = "Rare",
     ["dragon trident"] = "Rare", ["bisento"] = "Rare", ["pole"] = "Rare",
     ["bazooka"] = "Rare", ["cannon"] = "Rare",
     -- Uncommon
@@ -100,8 +93,7 @@ local RARITY_MAP = {
     ["refined flintlock"] = "Uncommon", ["slingshot"] = "Uncommon",
 }
 
--- Tọa độ tham chiếu cửa/bệ Trial theo tộc (dùng khi map không có Part tên riêng)
-local RACE_TRIAL_OFFSETS = {
+local RACE_TRIAL_POS = {
     Human  = Vector3.new(28232, 14899, -211),
     Shark  = Vector3.new(28232, 14899, -150),
     Angel  = Vector3.new(28232, 14899, -90),
@@ -118,7 +110,7 @@ pcall(function()
         for _, name in ipairs({
             "KaitunV4HUD", "KaitunV4PosterMenu", "KaitunV4PosterUI",
             "KaitunV4ToggleMenu", "KaitunV4CompactUI", "KaitunV4RealUI",
-            "KaitunV4LiveUI", "KaitunV4FormUI", "KaitunV4TrailUI"
+            "KaitunV4LiveUI", "KaitunV4FormUI", "KaitunV4TrailUI", "KaitunV4TweenUI"
         }) do
             local old = pg:FindFirstChild(name)
             if old then old:Destroy() end
@@ -200,7 +192,121 @@ local function ReadSyncJob()
 end
 
 -- =========================================================
--- CHECK KHO KIẾM / SÚNG / TRÁI (LỌC ĐỘ HIẾM) & TỘC V3 / V4
+-- BAY CHẬM TWEEN 150 TỐC ĐỘ LÊN CÂY CỔ THỤ & CỬA TỘC
+-- =========================================================
+local function StopTween()
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local bv = hrp:FindFirstChild("KaitunV4Hover")
+        if bv then bv:Destroy() end
+    end
+end
+
+local function FlyToPosition(targetPos)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+
+    local dist = (hrp.Position - targetPos).Magnitude
+    if dist <= 6 then
+        StopTween()
+        return true
+    end
+
+    local speed = tonumber(cfg.TrialSettings.TweenSpeed) or 150
+    local duration = math.max(0.1, dist / speed)
+
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+
+    local bv = hrp:FindFirstChild("KaitunV4Hover") or Instance.new("BodyVelocity")
+    bv.Name = "KaitunV4Hover"
+    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bv.Velocity = Vector3.new(0, 0, 0)
+    bv.Parent = hrp
+
+    activeTween = TweenService:Create(
+        hrp,
+        TweenInfo.new(duration, Enum.EasingStyle.Linear),
+        { CFrame = CFrame.new(targetPos) }
+    )
+    activeTween:Play()
+    return false
+end
+
+local function FindRaceTrialDoor(raceName)
+    local lowRace = string.lower(tostring(raceName or ""))
+    local roots = { workspace:FindFirstChild("Map"), workspace:FindFirstChild("_WorldOrigin"), workspace }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, obj in ipairs(root:GetDescendants()) do
+                if obj:IsA("BasePart") then
+                    local lowN = string.lower(obj.Name)
+                    if string.find(lowN, lowRace, 1, true)
+                        and (string.find(lowN, "trial", 1, true) or string.find(lowN, "door", 1, true) or string.find(lowN, "pad", 1, true)) then
+                        return obj.Position + Vector3.new(0, 4, 0)
+                    end
+                end
+            end
+        end
+    end
+    return RACE_TRIAL_POS[raceName]
+end
+
+local function RunAutoTrialFly()
+    local role = GetRole()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not char or not hrp then return end
+
+    local inTrial = hrp.Position.Y > 2500
+    if (role == "Help1" or role == "Help2") and inTrial and cfg.TrialSettings.AutoResetHelp then
+        StopTween()
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            task.wait(1.5)
+            hum.Health = 0
+        end
+        return
+    end
+
+    if role ~= "MainUpGear" or not cfg.TrialSettings.AutoDoneTrial then
+        StopTween()
+        return
+    end
+
+    local race = GetPlayerRace(LocalPlayer)
+    if not inTrial then
+        local treePos = Vector3.new(28608, 14896, -105)
+        if (hrp.Position - treePos).Magnitude > 140 then
+            SetStatus("Bay 150 -> Cây cổ thụ...")
+            FlyToPosition(treePos)
+            return
+        end
+
+        local doorPos = FindRaceTrialDoor(race)
+        if doorPos then
+            SetStatus("Bay 150 -> Cửa tộc " .. race)
+            FlyToPosition(doorPos)
+        end
+    else
+        StopTween()
+        SetStatus("Đang trong Trial (" .. race .. ")")
+        local seq = cfg.GearSequence or {"a", "a", "b", "a", "b"}
+        local slot = (seq[1] == "b") and "Red" or "Blue"
+        pcall(function() InvokeCommF("UpgradeRace", "Buy", slot) end)
+    end
+end
+
+-- =========================================================
+-- CHECK KHO ĐỒ BLOX FRUITS (KHÔNG QUÉT BALO / NHÂN VẬT)
 -- =========================================================
 local function DetectRarity(name, rawRarity)
     local r = Trim(tostring(rawRarity or ""))
@@ -219,72 +325,51 @@ local function DetectRarity(name, rawRarity)
     return "Common"
 end
 
-local function ScanInventoryAndRaces()
+local function ScanBloxFruitsStorageOnly()
     local filter = cfg.Scanner.RarityFilter or "All"
     local swords, guns, fruits = {}, {}, {}
     local seenS, seenG, seenF = {}, {}, {}
 
-    local function addItem(list, seen, name, rarity)
-        local n = Trim(name)
+    local function addItem(list, seen, rawName, rarity, count)
+        local n = Trim(rawName)
         if n == "" then return end
         local rar = DetectRarity(n, rarity)
         if filter ~= "All" and rar ~= filter then return end
         local key = string.lower(n)
         if seen[key] then return end
         seen[key] = true
-        table.insert(list, filter == "All" and (n .. " [" .. rar .. "]") or n)
+        local cnt = tonumber(count) or 1
+        local label = cnt > 1 and (n .. " x" .. cnt) or n
+        table.insert(list, filter == "All" and (label .. " [" .. rar .. "]") or label)
     end
 
-    local function classify(name, kind, rarity, count)
-        local n = Trim(name)
-        if n == "" then return end
-        local k = string.lower(tostring(kind or ""))
-        local c = tonumber(count) or 1
-        local label = c > 1 and (n .. " x" .. c) or n
-        if string.find(k, "sword", 1, true) then
-            addItem(swords, seenS, label, rarity)
-        elseif string.find(k, "gun", 1, true) or string.find(k, "rifle", 1, true) or string.find(k, "bow", 1, true) then
-            addItem(guns, seenG, label, rarity)
-        elseif string.find(k, "fruit", 1, true) then
-            addItem(fruits, seenF, label, rarity)
-        end
-    end
-
+    -- Chỉ đọc kho đồ server Blox Fruits (getInventory)
     local inv = InvokeCommF("getInventory")
     if type(inv) == "table" then
         for key, item in pairs(inv) do
             if type(item) == "table" then
-                classify(
-                    item.Name or item.name or key,
-                    item.Type or item.type or "",
-                    item.Rarity or item.rarity or "",
-                    item.Count or item.count or 1
-                )
-            elseif type(key) == "string" and item == true then
-                classify(key, "", "", 1)
-            end
-        end
-    end
+                local iName = item.Name or item.name or key
+                local iType = string.lower(tostring(item.Type or item.type or ""))
+                local iRar  = item.Rarity or item.rarity or ""
+                local iCnt  = item.Count or item.count or 1
 
-    for _, container in ipairs({ LocalPlayer.Backpack, LocalPlayer.Character }) do
-        if container then
-            for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") then
-                    local tType = tostring(tool:GetAttribute("ItemType") or tool.ToolTip or "")
-                    if tool:GetAttribute("OriginalName") ~= nil or string.find(string.lower(tool.Name), "fruit", 1, true) then
-                        tType = "Fruit"
-                    end
-                    classify(tool.Name, tType, tool:GetAttribute("Rarity") or "", 1)
+                if string.find(iType, "sword", 1, true) then
+                    addItem(swords, seenS, iName, iRar, iCnt)
+                elseif string.find(iType, "gun", 1, true) or string.find(iType, "rifle", 1, true) or string.find(iType, "bow", 1, true) then
+                    addItem(guns, seenG, iName, iRar, iCnt)
+                elseif string.find(iType, "fruit", 1, true) then
+                    addItem(fruits, seenF, iName, iRar, iCnt)
                 end
             end
         end
     end
 
+    -- Đọc thêm kho trái Blox Fruits nếu server tách riêng
     local fruitBag = InvokeCommF("getFruitInventory") or InvokeCommF("GetFruits")
     if type(fruitBag) == "table" then
         for _, f in pairs(fruitBag) do
             if type(f) == "table" and (f.Name or f.name) then
-                classify(f.Name or f.name, "Fruit", f.Rarity or "", f.Count or f.count or 1)
+                addItem(fruits, seenF, f.Name or f.name, f.Rarity or "", f.Count or f.count or 1)
             end
         end
     end
@@ -322,11 +407,9 @@ local function ScanInventoryAndRaces()
         end
     end
 
-    local char = LocalPlayer.Character
-    local hasAwk = LocalPlayer.Backpack:FindFirstChild("Awakening") or (char and char:FindFirstChild("Awakening"))
     if curRace ~= "Unknown" then
-        if raceVer == -2 or curTier > 0 or hasAwk then addRace(v3List, seenV3, curRace, nil) end
-        if curTier > 0 or hasAwk then addRace(v4List, seenV4, curRace, "(T" .. curTier .. ")") end
+        if raceVer == -2 or curTier > 0 then addRace(v3List, seenV3, curRace, nil) end
+        if curTier > 0 then addRace(v4List, seenV4, curRace, "(T" .. curTier .. ")") end
     end
 
     table.sort(swords)
@@ -338,145 +421,17 @@ local function ScanInventoryAndRaces()
     return table.concat({
         string.format("• Tộc V3 (%d): %s", #v3List, #v3List > 0 and table.concat(v3List, ", ") or "Không có"),
         string.format("• Tộc V4 (%d): %s", #v4List, #v4List > 0 and table.concat(v4List, ", ") or "Không có"),
-        string.format("• Kiếm [%s] (%d): %s", filter, #swords, #swords > 0 and table.concat(swords, ", ") or "Trống"),
-        string.format("• Súng [%s] (%d): %s", filter, #guns, #guns > 0 and table.concat(guns, ", ") or "Trống"),
-        string.format("• Trái [%s] (%d): %s", filter, #fruits, #fruits > 0 and table.concat(fruits, ", ") or "Trống"),
+        string.format("• Kiếm kho [%s] (%d): %s", filter, #swords, #swords > 0 and table.concat(swords, ", ") or "Trống"),
+        string.format("• Súng kho [%s] (%d): %s", filter, #guns, #guns > 0 and table.concat(guns, ", ") or "Trống"),
+        string.format("• Trái kho [%s] (%d): %s", filter, #fruits, #fruits > 0 and table.concat(fruits, ", ") or "Trống"),
     }, "\n")
-end
-
--- =========================================================
--- AUTO TRIAL: LÊN CÂY CỔ THỤ -> VÀO ĐÚNG TỘC -> FAST ATTACK
--- =========================================================
-local function TeleportToCFrame(cf)
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-    pcall(function() InvokeCommF("requestEntrance", cf.Position) end)
-    task.wait(0.2)
-    pcall(function() hrp.CFrame = cf end)
-end
-
-local function FindRaceTrialPart(raceName)
-    local lowRace = string.lower(tostring(raceName or ""))
-    local roots = { workspace:FindFirstChild("Map"), workspace:FindFirstChild("_WorldOrigin"), workspace }
-    for _, root in ipairs(roots) do
-        if root then
-            for _, obj in ipairs(root:GetDescendants()) do
-                if obj:IsA("BasePart") then
-                    local lowN = string.lower(obj.Name)
-                    if string.find(lowN, lowRace, 1, true) and (string.find(lowN, "trial", 1, true) or string.find(lowN, "door", 1, true) or string.find(lowN, "pad", 1, true)) then
-                        return obj
-                    end
-                end
-            end
-        end
-    end
-    return nil
-end
-
-local function EquipBestWeapon()
-    local char = LocalPlayer.Character
-    local bp = LocalPlayer:FindFirstChild("Backpack")
-    if not char or not bp then return end
-    local currentTool = char:FindFirstChildOfClass("Tool")
-    if currentTool and currentTool.ToolTip ~= "Fruit" then return end
-
-    local preferred = nil
-    for _, t in ipairs(bp:GetChildren()) do
-        if t:IsA("Tool") then
-            local tip = string.lower(tostring(t.ToolTip or ""))
-            if tip == "melee" or tip == "sword" then
-                preferred = t
-                break
-            end
-        end
-    end
-    if preferred then
-        pcall(function() LocalPlayer.Character.Humanoid:EquipTool(preferred) end)
-    end
-end
-
-local function FastAttackOnce()
-    EquipBestWeapon()
-    pcall(function()
-        local cam = workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(640, 360)
-        local x, y = vp.X * 0.5, vp.Y * 0.5
-        VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-        task.wait(0.02)
-        VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-    end)
-end
-
-task.spawn(function()
-    while true do
-        local cps = math.clamp(tonumber(cfg.TrialSettings.FastAttackCPS) or 12, 1, 25)
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local inTrial = hrp and (hrp.Position.Y > 2500)
-        if cfg.TrialSettings.AutoDoneTrial and GetRole() == "MainUpGear" and inTrial then
-            FastAttackOnce()
-            task.wait(1 / cps)
-        else
-            task.wait(0.4)
-        end
-    end
-end)
-
-local function RunAutoTrialRace()
-    local role = GetRole()
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not char or not hrp then return end
-
-    local inTrial = hrp.Position.Y > 2500
-    if (role == "Help1" or role == "Help2") and inTrial and cfg.TrialSettings.AutoResetHelp then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health > 0 then
-            task.wait(1.5)
-            hum.Health = 0
-        end
-        return
-    end
-
-    if role ~= "MainUpGear" or not cfg.TrialSettings.AutoDoneTrial then return end
-
-    local race = GetPlayerRace(LocalPlayer)
-    if not inTrial then
-        -- Bước 1: Lên Cây cổ thụ / Temple of Time
-        local treePos = Vector3.new(28608, 14896, -105)
-        if (hrp.Position - treePos).Magnitude > 140 then
-            SetStatus("Trial: di chuyển lên Cây cổ thụ...")
-            TeleportToCFrame(CFrame.new(treePos))
-            task.wait(0.6)
-        end
-
-        -- Bước 2: Vào đúng cửa/bệ Trial theo tộc đang dùng
-        local part = FindRaceTrialPart(race)
-        if part then
-            SetStatus("Trial: vào cửa tộc " .. race)
-            TeleportToCFrame(part.CFrame + Vector3.new(0, 4, 0))
-        else
-            local fallback = RACE_TRIAL_OFFSETS[race]
-            if fallback then
-                SetStatus("Trial: vào vị trí tộc " .. race)
-                TeleportToCFrame(CFrame.new(fallback))
-            end
-        end
-    else
-        -- Bước 3: Hoàn thành Trial -> Fast Attack đang chạy ở luồng riêng + mua Gear nếu đủ
-        SetStatus("Trial (" .. race .. "): đang Fast Attack...")
-        local seq = cfg.GearSequence or {"a", "a", "b", "a", "b"}
-        local slot = (seq[1] == "b") and "Red" or "Blue"
-        pcall(function() InvokeCommF("UpgradeRace", "Buy", slot) end)
-    end
 end
 
 -- =========================================================
 -- HOP SERVER & FRUIT ROLL/STORE
 -- =========================================================
 local function HttpGetSafe(url)
-        if type(game.HttpGet) == "function" then
+    if type(game.HttpGet) == "function" then
         local ok, res = pcall(function() return game:HttpGet(url) end)
         if ok and type(res) == "string" and #res > 0 then return res end
     end
@@ -569,7 +524,7 @@ local function RollFruitReal()
 end
 
 -- =========================================================
--- MENU NHỎ GỌN + LỌC ĐỘ HIẾM + CHECK TỘC V3/V4
+-- MENU NHỎ GỌN
 -- =========================================================
 local function EnableDrag(frame, handle)
     local dragging, dragInput, startPos, startFramePos
@@ -597,7 +552,7 @@ local function BuildMenu()
     local C_MUTE, C_ON, C_OFF = Color3.fromRGB(170, 192, 232), Color3.fromRGB(45, 210, 130), Color3.fromRGB(58, 72, 108)
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "KaitunV4TrailUI"
+    gui.Name = "KaitunV4TweenUI"
     gui.ResetOnSpawn = false
     gui.DisplayOrder = 999999
     gui.IgnoreGuiInset = true
@@ -648,8 +603,8 @@ local function BuildMenu()
     end
     dock.MouseButton1Click:Connect(function() setVis(not bg.Visible) end)
 
-    local title = Instance.new("TextLabel"); title.Size = UDim2.new(0, 260, 0, 22); title.Position = UDim2.new(0, 12, 0, 7); title.BackgroundTransparency = 1; title.TextColor3 = C_GOLD; title.Font = Enum.Font.GothamBlack; title.TextSize = 17; title.TextXAlignment = Enum.TextXAlignment.Left; title.Text = "AUTO UP V4 · TRIAL + SCAN"; title.Parent = bg
-    local upTag = Instance.new("TextLabel"); upTag.Size = UDim2.new(0, 290, 0, 15); upTag.Position = UDim2.new(0, 12, 0, 30); upTag.BackgroundTransparency = 1; upTag.TextColor3 = C_MUTE; upTag.Font = Enum.Font.GothamBold; upTag.TextSize = 9; upTag.TextXAlignment = Enum.TextXAlignment.Left; upTag.Text = "UpGear: " .. tostring(cfg.Accounts.MainUpGear); upTag.Parent = bg
+    local title = Instance.new("TextLabel"); title.Size = UDim2.new(0, 280, 0, 22); title.Position = UDim2.new(0, 12, 0, 7); title.BackgroundTransparency = 1; title.TextColor3 = C_GOLD; title.Font = Enum.Font.GothamBlack; title.TextSize = 17; title.TextXAlignment = Enum.TextXAlignment.Left; title.Text = "AUTO UP V4 · FLY 150"; title.Parent = bg
+    local upTag = Instance.new("TextLabel"); upTag.Size = UDim2.new(0, 310, 0, 15); upTag.Position = UDim2.new(0, 12, 0, 30); upTag.BackgroundTransparency = 1; upTag.TextColor3 = C_MUTE; upTag.Font = Enum.Font.GothamBold; upTag.TextSize = 9; upTag.TextXAlignment = Enum.TextXAlignment.Left; upTag.Text = "UpGear: " .. tostring(cfg.Accounts.MainUpGear); upTag.Parent = bg
     uiRefs.upGearTag = upTag
 
     local closeBtn = Instance.new("TextButton"); closeBtn.Size = UDim2.new(0, 22, 0, 22); closeBtn.Position = UDim2.new(1, -30, 0, 9); closeBtn.BackgroundColor3 = C_ROW; closeBtn.TextColor3 = C_GOLD; closeBtn.Font = Enum.Font.GothamBlack; closeBtn.TextSize = 11; closeBtn.Text = "✕"; closeBtn.Parent = bg
@@ -679,10 +634,14 @@ local function BuildMenu()
         end
         refresh(true)
         table.insert(toggleRefreshers, function() refresh(false) end)
-        track.MouseButton1Click:Connect(function() setter(not getter()); refresh(false) end)
+        track.MouseButton1Click:Connect(function()
+            setter(not getter())
+            if not cfg.TrialSettings.AutoDoneTrial then StopTween() end
+            refresh(false)
+        end)
     end
 
-    addSwitch(leftCol, "Auto Trial (Cây cổ thụ + Fast Attack)", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
+    addSwitch(leftCol, "Auto Trial (Bay chậm 150 lên Cây cổ thụ)", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
     addSwitch(leftCol, "Auto Reset Help (PvP)", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
     addSwitch(leftCol, "Auto Train V4 (Y)", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
     addSwitch(leftCol, "Hop Full Moon (<5p)", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
@@ -695,7 +654,7 @@ local function BuildMenu()
     filterBtn.TextColor3 = C_GOLD
     filterBtn.Font = Enum.Font.GothamBlack
     filterBtn.TextSize = 9
-    filterBtn.Text = "Lọc độ hiếm: " .. cfg.Scanner.RarityFilter
+    filterBtn.Text = "Lọc kho đồ: " .. cfg.Scanner.RarityFilter
     filterBtn.Parent = leftCol
     Instance.new("UICorner", filterBtn).CornerRadius = UDim.new(0, 4)
     local fs = Instance.new("UIStroke"); fs.Color = C_AMBER; fs.Thickness = 1; fs.Parent = filterBtn
@@ -703,11 +662,11 @@ local function BuildMenu()
     local scanBox = Instance.new("Frame"); scanBox.Size = UDim2.new(1, 0, 0, 184); scanBox.BackgroundColor3 = C_ROW_INFO; scanBox.BorderSizePixel = 0; scanBox.Parent = rightCol
     Instance.new("UICorner", scanBox).CornerRadius = UDim.new(0, 5)
     local scanScroll = Instance.new("ScrollingFrame"); scanScroll.Size = UDim2.new(1, -8, 1, -6); scanScroll.Position = UDim2.new(0, 4, 0, 3); scanScroll.BackgroundTransparency = 1; scanScroll.ScrollBarThickness = 2; scanScroll.ScrollBarImageColor3 = C_GOLD; scanScroll.CanvasSize = UDim2.new(0, 0, 0, 0); scanScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y; scanScroll.Parent = scanBox
-    local scanLbl = Instance.new("TextLabel"); scanLbl.Size = UDim2.new(1, -4, 0, 0); scanLbl.AutomaticSize = Enum.AutomaticSize.Y; scanLbl.BackgroundTransparency = 1; scanLbl.TextColor3 = C_WHITE; scanLbl.Font = Enum.Font.GothamMedium; scanLbl.TextSize = 9; scanLbl.TextXAlignment = Enum.TextXAlignment.Left; scanLbl.TextYAlignment = Enum.TextYAlignment.Top; scanLbl.TextWrapped = true; scanLbl.Text = "Đang quét..."; scanLbl.Parent = scanScroll
+    local scanLbl = Instance.new("TextLabel"); scanLbl.Size = UDim2.new(1, -4, 0, 0); scanLbl.AutomaticSize = Enum.AutomaticSize.Y; scanLbl.BackgroundTransparency = 1; scanLbl.TextColor3 = C_WHITE; scanLbl.Font = Enum.Font.GothamMedium; scanLbl.TextSize = 9; scanLbl.TextXAlignment = Enum.TextXAlignment.Left; scanLbl.TextYAlignment = Enum.TextYAlignment.Top; scanLbl.TextWrapped = true; scanLbl.Text = "Đang quét kho Blox Fruits..."; scanLbl.Parent = scanScroll
     uiRefs.scanLbl = scanLbl
 
     local function refreshScan()
-        task.spawn(function() scanLbl.Text = ScanInventoryAndRaces() end)
+        task.spawn(function() scanLbl.Text = ScanBloxFruitsStorageOnly() end)
     end
 
     local filters = { "All", "Mythical", "Legendary", "Rare", "Uncommon", "Common" }
@@ -715,17 +674,17 @@ local function BuildMenu()
     filterBtn.MouseButton1Click:Connect(function()
         fIdx = (fIdx % #filters) + 1
         cfg.Scanner.RarityFilter = filters[fIdx]
-        filterBtn.Text = "Lọc độ hiếm: " .. cfg.Scanner.RarityFilter
+        filterBtn.Text = "Lọc kho đồ: " .. cfg.Scanner.RarityFilter
         refreshScan()
     end)
 
-    local hopNowBtn = Instance.new("TextButton"); hopNowBtn.Size = UDim2.new(1, 0, 0, 24); hopNowBtn.BackgroundColor3 = C_GOLD; hopNowBtn.TextColor3 = C_BG; hopNowBtn.Font = Enum.Font.GothamBlack; hopNowBtn.TextSize = 9; hopNowBtn.Text = "QUÉT LẠI KHO & TỘC V3/V4"; hopNowBtn.Parent = rightCol
-    Instance.new("UICorner", hopNowBtn).CornerRadius = UDim.new(0, 4)
-    hopNowBtn.MouseButton1Click:Connect(refreshScan)
+    local rescanBtn = Instance.new("TextButton"); rescanBtn.Size = UDim2.new(1, 0, 0, 24); rescanBtn.BackgroundColor3 = C_GOLD; rescanBtn.TextColor3 = C_BG; rescanBtn.Font = Enum.Font.GothamBlack; rescanBtn.TextSize = 9; rescanBtn.Text = "QUÉT KHO ĐỒ & TỘC V3/V4"; rescanBtn.Parent = rightCol
+    Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 4)
+    rescanBtn.MouseButton1Click:Connect(refreshScan)
 
     local statusBox = Instance.new("Frame"); statusBox.Size = UDim2.new(1, 0, 0, 32); statusBox.BackgroundColor3 = C_ROW; statusBox.BorderSizePixel = 0; statusBox.Parent = rightCol
     Instance.new("UICorner", statusBox).CornerRadius = UDim.new(0, 4)
-    local statusLbl = Instance.new("TextLabel"); statusLbl.Size = UDim2.new(1, -8, 1, -4); statusLbl.Position = UDim2.new(0, 4, 0, 2); statusLbl.BackgroundTransparency = 1; statusLbl.TextColor3 = C_GOLD; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 9; statusLbl.TextWrapped = true; statusLbl.TextXAlignment = Enum.TextXAlignment.Left; statusLbl.Text = "Sẵn sàng (ALL OFF)"; statusLbl.Parent = statusBox
+    local statusLbl = Instance.new("TextLabel"); statusLbl.Size = UDim2.new(1, -8, 1, -4); statusLbl.Position = UDim2.new(0, 4, 0, 2); statusLbl.BackgroundTransparency = 1; statusLbl.TextColor3 = C_GOLD; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 9; statusLbl.TextWrapped = true; statusLbl.TextXAlignment = Enum.TextXAlignment.Left; statusLbl.Text = "Sẵn sàng (ALL OFF · Tốc độ bay 150)"; statusLbl.Parent = statusBox
     uiRefs.status = statusLbl
 
     refreshScan()
@@ -737,14 +696,14 @@ BuildMenu()
 -- VÒNG LẶP CHÍNH
 -- =========================================================
 task.spawn(function()
-            while task.wait(6) do
+    while task.wait(6) do
         if cfg.Misc.AutoRandomFruit then RollFruitReal() elseif cfg.Misc.AutoStoreFruit then StoreAllFruitsReal() end
     end
 end)
 
 task.spawn(function()
     local scanTick = 0
-    while task.wait(2) do
+    while task.wait(1.2) do
         local role = GetRole()
         local race = GetPlayerRace(LocalPlayer)
         if uiRefs.upGearTag then
@@ -752,12 +711,12 @@ task.spawn(function()
         end
         for _, fn in ipairs(toggleRefreshers) do pcall(fn) end
 
-        RunAutoTrialRace()
+        RunAutoTrialFly()
 
-        scanTick = scanTick + 2
+        scanTick = scanTick + 1.2
         if scanTick >= 20 and uiRefs.scanLbl then
             scanTick = 0
-            task.spawn(function() uiRefs.scanLbl.Text = ScanInventoryAndRaces() end)
+            task.spawn(function() uiRefs.scanLbl.Text = ScanBloxFruitsStorageOnly() end)
         end
 
         if role == "MainUpGear" then
