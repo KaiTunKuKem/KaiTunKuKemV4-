@@ -1,11 +1,6 @@
 -- =========================================================
--- KAITUN AUTO UP V4 - FULL COMPLETE EDITION
+-- KAITUN AUTO UP V4 - FIX RUN + AUTO SAVE CONFIG + KUKEM KEY
 -- =========================================================
-if not game:IsLoaded() then
-    game.Loaded:Wait()
-end
-task.wait(2)
-
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,12 +11,37 @@ local TweenService = game:GetService("TweenService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+task.spawn(function()
+    pcall(function()
+        if not game:IsLoaded() then
+            game.Loaded:Wait()
+        end
+    end)
+end)
+task.wait(1)
+
 local StartTime = os.clock()
 local SYNC_FILE = "kaitun_v4_sync.json"
+local CONFIG_FILE = "kaitun_v4_config_" .. tostring(LocalPlayer.UserId or LocalPlayer.Name) .. ".json"
 local TREE_POS = Vector3.new(28608, 14896, -105)
 
--- Mặc định TẮT toàn bộ chức năng khi mới vào game
-getgenv().V4Config = getgenv().V4Config or {
+-- =========================================================
+-- CẤU HÌNH MẶC ĐỊNH + DEEP MERGE + AUTO SAVE
+-- =========================================================
+local DefaultConfig = {
+    KuKem = {
+        RequireKey   = false, -- Đặt true nếu muốn ép nhập key trước khi mở menu
+        Key          = "",
+        Verified     = false,
+        VerifiedAt   = 0,
+        GetKeyUrl    = "https://kukem.key/get",
+        VerifyUrl    = "", -- Tùy chọn API kiểm tra key (để trống = kiểm tra offline/định dạng)
+    },
     Accounts = {
         MainUpGear = LocalPlayer.Name,
         Help1      = "Help1",
@@ -35,7 +55,7 @@ getgenv().V4Config = getgenv().V4Config or {
         BoosterName  = "",
         Status       = "Chưa hoàn thành",
     },
-    GearSequence = {"a", "a", "b", "a", "b"}, -- a = Blue, b = Red (Gear 1..5)
+    GearSequence = {"a", "a", "b", "a", "b"},
     HopSettings = {
         MaxPlayers       = 5,
         NearFullMoonMins = 5,
@@ -47,104 +67,110 @@ getgenv().V4Config = getgenv().V4Config or {
         SyncHelpJobId    = true,
     },
     TrialSettings = {
-        AutoDoneTrial = false, -- Bay 150 lên Cây đại thụ -> ấn NPC lên Trial
+        AutoDoneTrial = false,
         TweenSpeed    = 150,
         AutoResetHelp = false,
         AutoTrainV4   = false,
     },
     Scanner = {
-        RarityFilter = "Mythical", -- All | Mythical | Legendary | Rare | Uncommon | Common
+        RarityFilter = "Mythical",
     },
     Misc = {
+        AutoSaveConfig  = true,
         AutoRandomFruit = false,
         AutoStoreFruit  = false,
         RollInterval    = 25,
     },
 }
 
-local cfg = getgenv().V4Config
-local lastHopTick = 0
-local lastRollTick = 0
-local lastNpcInteractTick = 0
-local rollCooldownUntil = 0
-local hopBusy = false
-local proofCaptured = false
-local activeTween = nil
-local activeTab = "MAIN" -- MAIN | SCAN | FORM
-local visitedJobs = { [game.JobId] = true }
-local uiRefs = {}
-local toggleRefreshers = {}
-
-local FormState = {
-    p1_templeUnlocked = false,
-    p1_leverPulled    = false,
-    p1_doorOpened     = false,
-    p1_threeDiffRaces = false,
-    p1_fullMoon       = false,
-    p1_allV3Active    = false,
-    p1_trialEntered   = false,
-    p2_trial1Done     = false,
-    p2_pvpWon         = false,
-    p2_gotGearOrb     = false,
-    p2_placedClock    = false,
-    p2_v4Unlocked     = false,
-    p3_trialsDone     = 0,
-    p3_gearsUnlocked  = 0,
-    p3_trainingsDone  = 0,
-    p4_allBranches    = false,
-    p4_allTrainings   = false,
-    p4_fullGear       = false,
-    p4_raceChecked    = false,
-    p4_proofSaved     = false,
-}
-
-local RARITY_ORDER = { "Mythical", "Legendary", "Rare", "Uncommon", "Common" }
-local RARITY_MAP = {
-    ["kitsune"] = "Mythical", ["dragon"] = "Mythical", ["leopard"] = "Mythical",
-    ["dough"] = "Mythical", ["mammoth"] = "Mythical", ["t-rex"] = "Mythical",
-    ["trex"] = "Mythical", ["spirit"] = "Mythical", ["control"] = "Mythical",
-    ["venom"] = "Mythical", ["shadow"] = "Mythical", ["gas"] = "Mythical",
-    ["yeti"] = "Mythical", ["cursed dual katana"] = "Mythical", ["cdk"] = "Mythical",
-    ["true triple katana"] = "Mythical", ["ttk"] = "Mythical", ["dark blade"] = "Mythical",
-    ["hallow scythe"] = "Mythical", ["soul guitar"] = "Mythical",
-    ["buddha"] = "Legendary", ["portal"] = "Legendary", ["rumble"] = "Legendary",
-    ["blizzard"] = "Legendary", ["sound"] = "Legendary", ["pain"] = "Legendary",
-    ["phoenix"] = "Legendary", ["love"] = "Legendary", ["spider"] = "Legendary",
-    ["quake"] = "Legendary", ["magma"] = "Legendary", ["light"] = "Legendary",
-    ["tushita"] = "Legendary", ["yama"] = "Legendary", ["buddy sword"] = "Legendary",
-    ["midnight blade"] = "Legendary", ["spikey trident"] = "Legendary",
-    ["kabucha"] = "Legendary", ["bizarre rifle"] = "Legendary", ["acidum rifle"] = "Legendary",
-    ["venom bow"] = "Legendary", ["serpent bow"] = "Legendary",
-    ["ice"] = "Rare", ["sand"] = "Rare", ["dark"] = "Rare", ["diamond"] = "Rare",
-    ["rubber"] = "Rare", ["barrier"] = "Rare", ["ghost"] = "Rare",
-    ["dragon trident"] = "Rare", ["bisento"] = "Rare", ["pole"] = "Rare",
-    ["bazooka"] = "Rare", ["cannon"] = "Rare",
-    ["flame"] = "Uncommon", ["falcon"] = "Uncommon", ["revive"] = "Uncommon",
-    ["dual katana"] = "Uncommon", ["pipe"] = "Uncommon", ["flintlock"] = "Uncommon",
-    ["refined flintlock"] = "Uncommon", ["slingshot"] = "Uncommon",
-}
-
--- Xóa GUI cũ nếu còn chạy chồng
-pcall(function()
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    if pg then
-        for _, name in ipairs({
-            "KaitunV4HUD", "KaitunV4PosterMenu", "KaitunV4PosterUI",
-            "KaitunV4ToggleMenu", "KaitunV4CompactUI", "KaitunV4RealUI",
-            "KaitunV4LiveUI", "KaitunV4FormUI", "KaitunV4TrailUI",
-            "KaitunV4TweenUI", "KaitunV4AllInOneUI"
-        }) do
-            local old = pg:FindFirstChild(name)
-            if old then old:Destroy() end
+local function DeepMerge(dst, src)
+    if type(src) ~= "table" then return dst end
+    for k, v in pairs(src) do
+        if type(v) == "table" and type(dst[k]) == "table" then
+            DeepMerge(dst[k], v)
+        else
+            dst[k] = v
         end
     end
-end)
+    return dst
+end
+
+local function CloneTable(t)
+    local out = {}
+    for k, v in pairs(t) do
+        out[k] = type(v) == "table" and CloneTable(v) or v
+    end
+    return out
+end
+
+local function SafeReadFile(path)
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local ok, res = pcall(function()
+            if isfile(path) then return readfile(path) end
+            return nil
+        end)
+        if ok and type(res) == "string" and #res > 0 then return res end
+    end
+    return nil
+end
+
+local function SafeWriteFile(path, content)
+    if type(writefile) == "function" then
+        return pcall(function() writefile(path, content) end)
+    end
+    return false
+end
+
+local cfg = CloneTable(DefaultConfig)
+do
+    local raw = SafeReadFile(CONFIG_FILE)
+    if raw then
+        local ok, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+        if ok and type(dec) == "table" then
+            DeepMerge(cfg, dec)
+        end
+    elseif type(getgenv().V4SavedConfig) == "table" then
+        DeepMerge(cfg, getgenv().V4SavedConfig)
+    end
+    if type(getgenv().V4Config) == "table" then
+        DeepMerge(cfg, getgenv().V4Config)
+    end
+    getgenv().V4Config = cfg
+end
+
+local lastSaveTick = 0
+local uiRefs = {}
+
+local function SetStatus(msg)
+    if uiRefs.status then
+        pcall(function() uiRefs.status.Text = tostring(msg) end)
+    end
+end
+
+local function SaveConfigNow(force)
+    if not force and not cfg.Misc.AutoSaveConfig then return false end
+    local ok, encoded = pcall(function() return HttpService:JSONEncode(cfg) end)
+    if not ok or not encoded then return false end
+    getgenv().V4SavedConfig = CloneTable(cfg)
+    local wrote = SafeWriteFile(CONFIG_FILE, encoded)
+    lastSaveTick = os.clock()
+    if force then
+        SetStatus(wrote and ("Đã lưu config -> " .. CONFIG_FILE) or "Đã lưu config (RAM)")
+    end
+    return true
+end
+
+local function MarkDirty()
+    if cfg.Misc.AutoSaveConfig and (os.clock() - lastSaveTick >= 1.5) then
+        SaveConfigNow(false)
+    end
+end
 
 -- =========================================================
--- TIỆN ÍCH & REMOTE
+-- TIỆN ÍCH & KUKEM KEY REDEEM
 -- =========================================================
 local function Trim(s)
-    return string.match(tostring(s or ""), "^%s*(.-)%s*$")
+        return string.match(tostring(s or ""), "^%s*(.-)%s*$")
 end
 
 local function FormatUptime(sec)
@@ -160,16 +186,76 @@ local function GetRole()
     return "Unknown"
 end
 
-local function SetStatus(msg)
-    if uiRefs.status then uiRefs.status.Text = tostring(msg) end
-end
-
 local function GetPlayerRace(plr)
     local d = plr and plr:FindFirstChild("Data")
     local r = d and d:FindFirstChild("Race")
     return r and tostring(r.Value) or "Unknown"
 end
 
+local function SetClipboardSafe(txt)
+    local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
+    if type(clip) == "function" then
+        return pcall(function() clip(tostring(txt)) end)
+    end
+    return false
+end
+
+local function HttpGetSafe(url)
+    if type(game.HttpGet) == "function" then
+        local ok, res = pcall(function() return game:HttpGet(url) end)
+        if ok and type(res) == "string" and #res > 0 then return res end
+    end
+    local req = request or http_request or (syn and syn.request)
+    if type(req) == "function" then
+        local ok, resp = pcall(function() return req({ Url = url, Method = "GET" }) end)
+        if ok and resp and resp.Body then return resp.Body end
+    end
+    return nil
+end
+
+local function RedeemKuKemKey(inputKey)
+    local key = Trim(inputKey)
+    if key == "" then
+        return false, "Vui lòng nhập key KuKem."
+    end
+
+    local verifyUrl = Trim(cfg.KuKem.VerifyUrl)
+    if verifyUrl ~= "" then
+        local sep = string.find(verifyUrl, "?", 1, true) and "&" or "?"
+        local raw = HttpGetSafe(verifyUrl .. sep .. "key=" .. HttpService:UrlEncode(key))
+        if raw then
+            local low = string.lower(raw)
+            if string.find(low, "valid", 1, true) or string.find(low, "success", 1, true) or string.find(low, "true", 1, true) then
+                cfg.KuKem.Key = key
+                cfg.KuKem.Verified = true
+                cfg.KuKem.VerifiedAt = os.time()
+                SaveConfigNow(true)
+                return true, "Redeem KuKem thành công (API)."
+            end
+            return false, "Key KuKem không hợp lệ hoặc đã hết hạn."
+        end
+    end
+
+    -- Kiểm tra định dạng offline khi chưa cấu hình VerifyUrl
+    local upper = string.upper(key)
+    local validFormat = (#key >= 8) and (
+        string.find(upper, "KUKEM", 1, true) ~= nil
+        or string.match(key, "^[%w%-_]+$") ~= nil
+    )
+    if not validFormat then
+        return false, "Sai định dạng key KuKem (tối thiểu 8 ký tự)."
+    end
+
+    cfg.KuKem.Key = key
+    cfg.KuKem.Verified = true
+    cfg.KuKem.VerifiedAt = os.time()
+    SaveConfigNow(true)
+    return true, "Đã kích hoạt key KuKem."
+end
+
+-- =========================================================
+-- REMOTE & ĐỒNG BỘ
+-- =========================================================
 local CachedCommF = nil
 local function GetCommF()
     if CachedCommF and CachedCommF.Parent then return CachedCommF end
@@ -195,23 +281,16 @@ local function InvokeCommF(...)
     return ok and res or nil
 end
 
--- =========================================================
--- ĐỒNG BỘ JOBID CHO 3 ACC
--- =========================================================
 local function WriteSyncJob(jobId)
-        getgenv().V4SyncJob = { placeId = game.PlaceId, jobId = jobId, updated = os.time() }
-    if type(writefile) == "function" then
-        pcall(function() writefile(SYNC_FILE, HttpService:JSONEncode(getgenv().V4SyncJob)) end)
-    end
+    getgenv().V4SyncJob = { placeId = game.PlaceId, jobId = jobId, updated = os.time() }
+    SafeWriteFile(SYNC_FILE, HttpService:JSONEncode(getgenv().V4SyncJob))
 end
 
 local function ReadSyncJob()
-    if type(readfile) == "function" and type(isfile) == "function" then
-        local ok, raw = pcall(function() return isfile(SYNC_FILE) and readfile(SYNC_FILE) or nil end)
-        if ok and type(raw) == "string" and #raw > 0 then
-            local okJ, dec = pcall(function() return HttpService:JSONDecode(raw) end)
-            if okJ and type(dec) == "table" and dec.jobId then return dec end
-        end
+    local raw = SafeReadFile(SYNC_FILE)
+    if raw then
+        local okJ, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+        if okJ and type(dec) == "table" and dec.jobId then return dec end
     end
     return getgenv().V4SyncJob
 end
@@ -219,17 +298,19 @@ end
 -- =========================================================
 -- BAY CHẬM TWEEN 150 LÊN CÂY ĐẠI THỤ -> ẤN NPC LÊN TRIAL
 -- =========================================================
+local activeTween = nil
+local lastNpcInteractTick = 0
+
 local function StopTween()
     if activeTween then
         pcall(function() activeTween:Cancel() end)
         activeTween = nil
     end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hrp then
-        local bv = hrp:FindFirstChild("KaitunV4Hover")
+    pcall(function()
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local bv = hrp and hrp:FindFirstChild("KaitunV4Hover")
         if bv then bv:Destroy() end
-    end
+    end)
 end
 
 local function FlyToPosition(targetPos)
@@ -243,7 +324,7 @@ local function FlyToPosition(targetPos)
         return true
     end
 
-    local speed = tonumber(cfg.TrialSettings.TweenSpeed) or 150
+    local speed = math.max(30, tonumber(cfg.TrialSettings.TweenSpeed) or 150)
     local duration = math.max(0.1, dist / speed)
 
     if activeTween then
@@ -257,26 +338,16 @@ local function FlyToPosition(targetPos)
     bv.Velocity = Vector3.new(0, 0, 0)
     bv.Parent = hrp
 
-    activeTween = TweenService:Create(
-        hrp,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear),
-        { CFrame = CFrame.new(targetPos) }
-    )
-    activeTween:Play()
+    activeTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = CFrame.new(targetPos) })
+    pcall(function() activeTween:Play() end)
     return false
 end
 
 local function FindTreeTrialNPC()
-    local roots = {
-        workspace:FindFirstChild("NPCs"),
-        workspace:FindFirstChild("Map"),
-        workspace,
-    }
+    local roots = { workspace:FindFirstChild("NPCs"), workspace:FindFirstChild("Map"), workspace }
     local keywords = { "ancient", "clock", "temple", "trial", "race", "tree" }
     local bestObj, bestDist = nil, 220
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     local refPos = hrp and hrp.Position or TREE_POS
 
     for _, root in ipairs(roots) do
@@ -285,18 +356,10 @@ local function FindTreeTrialNPC()
                 local low = string.lower(obj.Name)
                 local matched = false
                 for _, kw in ipairs(keywords) do
-                    if string.find(low, kw, 1, true) then
-                        matched = true
-                        break
-                    end
+                    if string.find(low, kw, 1, true) then matched = true; break end
                 end
                 if matched then
-                    local part = nil
-                    if obj:IsA("BasePart") then
-                        part = obj
-                    elseif obj:IsA("Model") then
-                        part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-                    end
+                    local part = obj:IsA("BasePart") and obj or (obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)) or nil)
                     if part then
                         local d = (part.Position - refPos).Magnitude
                         if d < bestDist then
@@ -313,12 +376,10 @@ end
 
 local function InteractTrialNPC(npcInfo)
     if not npcInfo or not npcInfo.part then return false end
-    local now = os.clock()
-    if now - lastNpcInteractTick < 2.2 then return false end
-    lastNpcInteractTick = now
+    if os.clock() - lastNpcInteractTick < 2.2 then return false end
+    lastNpcInteractTick = os.clock()
 
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if hrp and (hrp.Position - npcInfo.part.Position).Magnitude > 10 then
         FlyToPosition(npcInfo.part.Position + Vector3.new(0, 0, 5))
         return false
@@ -339,26 +400,18 @@ local function InteractTrialNPC(npcInfo)
     end
 
     local click = npcInfo.instance:FindFirstChildWhichIsA("ClickDetector", true)
-    if click then
-        pcall(function()
-            if type(fireclickdetector) == "function" then
-                fireclickdetector(click)
-            end
-        end)
+    if click and type(fireclickdetector) == "function" then
+        pcall(function() fireclickdetector(click) end)
         return true
     end
 
     pcall(function()
-        local cam = workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(640, 360)
+        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(640, 360)
         VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, true, game, 1)
         task.wait(0.05)
         VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, false, game, 1)
     end)
-    pcall(function()
-        InvokeCommF("RaceTrial", "Enter")
-        InvokeCommF("UpgradeRace", "Enter")
-    end)
+    pcall(function() InvokeCommF("RaceTrial", "Enter") end)
     return true
 end
 
@@ -374,7 +427,7 @@ local function RunAutoTrialFly()
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum and hum.Health > 0 then
             task.wait(1.5)
-            hum.Health = 0
+            pcall(function() hum.Health = 0 end)
         end
         return
     end
@@ -388,21 +441,17 @@ local function RunAutoTrialFly()
     if inTrial then
         StopTween()
         SetStatus("Đang trong Trial (" .. race .. ")")
-        local idx = math.clamp(FormState.p3_gearsUnlocked + 1, 1, 5)
         local seq = cfg.GearSequence or {"a", "a", "b", "a", "b"}
-        local slot = (seq[idx] == "b") and "Red" or "Blue"
-        pcall(function() InvokeCommF("UpgradeRace", "Buy", slot) end)
+        pcall(function() InvokeCommF("UpgradeRace", "Buy", (seq[1] == "b") and "Red" or "Blue") end)
         return
     end
 
-    -- Chặng 1: Bay chậm 150 lên Cây đại thụ
     if (hrp.Position - TREE_POS).Magnitude > 65 then
         SetStatus("Bay 150 -> Cây đại thụ...")
         FlyToPosition(TREE_POS)
         return
     end
 
-    -- Chặng 2: Đã lên Cây đại thụ -> ấn NPC lên chỗ Trial
     local npcInfo = FindTreeTrialNPC()
     if npcInfo then
         SetStatus("Đã lên cây -> ấn NPC: " .. npcInfo.instance.Name)
@@ -413,21 +462,35 @@ local function RunAutoTrialFly()
 end
 
 -- =========================================================
--- CHECK KHO ĐỒ BLOX FRUITS (KHÔNG QUÉT BALO / NHÂN VẬT)
+-- SCAN KHO ĐỒ BLOX FRUITS & TỘC V3/V4
 -- =========================================================
+local RARITY_ORDER = { "Mythical", "Legendary", "Rare", "Uncommon", "Common" }
+local RARITY_MAP = {
+    ["kitsune"] = "Mythical", ["dragon"] = "Mythical", ["leopard"] = "Mythical", ["dough"] = "Mythical",
+    ["mammoth"] = "Mythical", ["t-rex"] = "Mythical", ["spirit"] = "Mythical", ["control"] = "Mythical",
+    ["venom"] = "Mythical", ["shadow"] = "Mythical", ["gas"] = "Mythical", ["yeti"] = "Mythical",
+    ["cursed dual katana"] = "Mythical", ["cdk"] = "Mythical", ["true triple katana"] = "Mythical",
+    ["dark blade"] = "Mythical", ["hallow scythe"] = "Mythical", ["soul guitar"] = "Mythical",
+    ["buddha"] = "Legendary", ["portal"] = "Legendary", ["rumble"] = "Legendary", ["blizzard"] = "Legendary",
+    ["sound"] = "Legendary", ["phoenix"] = "Legendary", ["love"] = "Legendary", ["spider"] = "Legendary",
+    ["quake"] = "Legendary", ["magma"] = "Legendary", ["light"] = "Legendary", ["tushita"] = "Legendary",
+    ["yama"] = "Legendary", ["buddy sword"] = "Legendary", ["spikey trident"] = "Legendary",
+    ["kabucha"] = "Legendary", ["venom bow"] = "Legendary", ["serpent bow"] = "Legendary",
+    ["ice"] = "Rare", ["sand"] = "Rare", ["dark"] = "Rare", ["diamond"] = "Rare", ["rubber"] = "Rare",
+    ["dragon trident"] = "Rare", ["bisento"] = "Rare", ["pole"] = "Rare", ["bazooka"] = "Rare",
+    ["flame"] = "Uncommon", ["falcon"] = "Uncommon", ["dual katana"] = "Uncommon", ["pipe"] = "Uncommon",
+}
+
 local function DetectRarity(name, rawRarity)
     local r = Trim(tostring(rawRarity or ""))
     if r ~= "" then
-                local lowR = string.lower(r)
         for _, orderR in ipairs(RARITY_ORDER) do
-            if string.lower(orderR) == lowR then return orderR end
+            if string.lower(orderR) == string.lower(r) then return orderR end
         end
     end
     local lowN = string.lower(tostring(name or ""))
-    for key, rar in pairs(RARITY_MAP) do
-        if string.find(lowN, key, 1, true) then
-            return rar
-        end
+    for k, rar in pairs(RARITY_MAP) do
+        if string.find(lowN, k, 1, true) then return rar end
     end
     return "Common"
 end
@@ -456,9 +519,8 @@ local function ScanBloxFruitsStorageOnly()
             if type(item) == "table" then
                 local iName = item.Name or item.name or key
                 local iType = string.lower(tostring(item.Type or item.type or ""))
-                local iRar  = item.Rarity or item.rarity or ""
-                local iCnt  = item.Count or item.count or 1
-
+                local iRar = item.Rarity or item.rarity or ""
+                local iCnt = item.Count or item.count or 1
                 if string.find(iType, "sword", 1, true) then
                     addItem(swords, seenS, iName, iRar, iCnt)
                 elseif string.find(iType, "gun", 1, true) or string.find(iType, "rifle", 1, true) or string.find(iType, "bow", 1, true) then
@@ -487,7 +549,6 @@ local function ScanBloxFruitsStorageOnly()
 
     local v3List, v4List = {}, {}
     local seenV3, seenV4 = {}, {}
-
     local function addRace(list, seen, rName, suffix)
         local rn = Trim(rName)
         if rn == "" or rn == "Unknown" then return end
@@ -510,18 +571,12 @@ local function ScanBloxFruitsStorageOnly()
             end
         end
     end
-
     if curRace ~= "Unknown" then
         if raceVer == -2 or curTier > 0 then addRace(v3List, seenV3, curRace, nil) end
         if curTier > 0 then addRace(v4List, seenV4, curRace, "(T" .. curTier .. ")") end
     end
 
-    table.sort(swords)
-    table.sort(guns)
-    table.sort(fruits)
-    table.sort(v3List)
-    table.sort(v4List)
-
+    table.sort(swords); table.sort(guns); table.sort(fruits); table.sort(v3List); table.sort(v4List)
     return table.concat({
         string.format("• Tộc V3 (%d): %s", #v3List, #v3List > 0 and table.concat(v3List, ", ") or "Không có"),
         string.format("• Tộc V4 (%d): %s", #v4List, #v4List > 0 and table.concat(v4List, ", ") or "Không có"),
@@ -532,39 +587,24 @@ local function ScanBloxFruitsStorageOnly()
 end
 
 -- =========================================================
--- HOP SERVER THẬT, FRUIT ROLL/STORE & TELEPORT CỔNG
+-- HOP SERVER & FRUIT ROLL/STORE
 -- =========================================================
-local function HttpGetSafe(url)
-    if type(game.HttpGet) == "function" then
-        local ok, res = pcall(function() return game:HttpGet(url) end)
-        if ok and type(res) == "string" and #res > 0 then return res end
-    end
-    local req = request or http_request or (syn and syn.request)
-    if type(req) == "function" then
-        local ok, resp = pcall(function() return req({ Url = url, Method = "GET" }) end)
-        if ok and resp and resp.Body then return resp.Body end
-    end
-    return nil
-end
+local lastHopTick, lastRollTick, rollCooldownUntil = 0, 0, 0
+local hopBusy = false
+local visitedJobs = { [game.JobId] = true }
 
 local function FetchServerPage(cursor)
     local q = (cursor and cursor ~= "") and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
-    local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s", game.PlaceId, q)
-    local raw = HttpGetSafe(url)
+    local raw = HttpGetSafe(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s", game.PlaceId, q))
     if not raw then return nil end
     local ok, dec = pcall(function() return HttpService:JSONDecode(raw) end)
     return ok and type(dec) == "table" and dec or nil
 end
 
 local function HopServerReal(reason)
-    if hopBusy then return false end
-    local now = os.clock()
-    if now - lastHopTick < (cfg.HopSettings.HopCooldown or 12) then return false end
-    hopBusy = true
-    lastHopTick = now
+    if hopBusy or (os.clock() - lastHopTick < (cfg.HopSettings.HopCooldown or 12)) then return false end
+    hopBusy = true; lastHopTick = os.clock()
     SetStatus("Hop (" .. tostring(reason or "AUTO") .. ")...")
-
-    local maxP = tonumber(cfg.HopSettings.MaxPlayers) or 5
     local candidates, cursor = {}, ""
     for _ = 1, (tonumber(cfg.HopSettings.MaxPages) or 6) do
         local page = FetchServerPage(cursor)
@@ -573,7 +613,7 @@ local function HopServerReal(reason)
             local id = tostring(srv.id or "")
             local playing = tonumber(srv.playing or 999) or 999
             local maxPlayers = tonumber(srv.maxPlayers or 12) or 12
-            if id ~= "" and id ~= game.JobId and not visitedJobs[id] and playing < maxPlayers and playing <= maxP then
+            if id ~= "" and id ~= game.JobId and not visitedJobs[id] and playing < maxPlayers and playing <= (cfg.HopSettings.MaxPlayers or 5) then
                 table.insert(candidates, { id = id, playing = playing })
             end
         end
@@ -583,34 +623,21 @@ local function HopServerReal(reason)
     end
     table.sort(candidates, function(a, b) return a.playing < b.playing end)
     for i = 1, math.min(#candidates, 5) do
-        local target = candidates[i]
-        visitedJobs[target.id] = true
-        WriteSyncJob(target.id)
-        local ok = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, target.id, LocalPlayer) end)
-        if ok then
+        local t = candidates[i]
+        visitedJobs[t.id] = true; WriteSyncJob(t.id)
+        if pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, t.id, LocalPlayer) end) then
             task.wait(cfg.HopSettings.HopDelay or 5)
-            hopBusy = false
-            return true
+            hopBusy = false; return true
         end
     end
-    hopBusy = false
-    return false
+    hopBusy = false; return false
 end
-
-TeleportService.TeleportInitFailed:Connect(function()
-    hopBusy = false
-    lastHopTick = 0
-    task.wait(2)
-    if GetRole() == "MainUpGear" and (cfg.HopSettings.AutoHopFullMoon or cfg.HopSettings.AutoHopMirage) then
-        HopServerReal("RETRY")
-    end
-end)
 
 local function StoreAllFruitsReal()
     local stored = 0
-    for _, container in ipairs({ LocalPlayer.Backpack, LocalPlayer.Character }) do
-        if container then
-            for _, tool in ipairs(container:GetChildren()) do
+    for _, c in ipairs({ LocalPlayer.Backpack, LocalPlayer.Character }) do
+        if c then
+            for _, tool in ipairs(c:GetChildren()) do
                 if tool:IsA("Tool") and (tool:GetAttribute("OriginalName") ~= nil or string.find(string.lower(tool.Name), "fruit", 1, true)) then
                     local orig = Trim(string.gsub(tostring(tool:GetAttribute("OriginalName") or tool.Name), "%s*Fruit$", ""))
                     pcall(function() InvokeCommF("StoreFruit", orig, tool) end)
@@ -628,190 +655,28 @@ local function RollFruitReal()
     lastRollTick = now
     local res = InvokeCommF("Cousin", "Buy") or InvokeCommF("Cousin", "Roll")
     if type(res) == "string" and (string.find(string.lower(res), "wait", 1, true) or string.find(string.lower(res), "cooldown", 1, true)) then
-        rollCooldownUntil = os.clock() + 300
-        return false
+        rollCooldownUntil = os.clock() + 300; return false
     end
     task.wait(0.7)
-    local stored = cfg.Misc.AutoStoreFruit and StoreAllFruitsReal() or 0
-    SetStatus(stored > 0 and ("Roll OK · Cất " .. stored .. " trái") or "Đã gửi Roll trái")
+    if cfg.Misc.AutoStoreFruit then StoreAllFruitsReal() end
     return true
 end
 
-local function TeleportGate(target)
-    local posMap = {
-        Tiki    = Vector3.new(-16547, 55, 1052),
-        Hydra   = Vector3.new(5746, 611, -276),
-        Mission = Vector3.new(-16218, 9, 439),
-    }
-    local pos = posMap[target]
-    if not pos then return end
-    StopTween()
-    pcall(function() InvokeCommF("requestEntrance", pos) end)
-    task.wait(0.25)
-    pcall(function()
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if hrp then hrp.CFrame = CFrame.new(pos) end
-    end)
-    SetStatus("TP -> " .. target)
-end
-
 -- =========================================================
--- FORM BÀN GIAO & CHECKLIST 5 PHẦN
+-- GIAO DIỆN + KUKEM KEY REDEEM + AUTO SAVE
 -- =========================================================
-local function GetMoonStatus()
-    local isFullMoon = false
-    local sky = Lighting:FindFirstChildOfClass("Sky")
-    local moonId = sky and tostring(sky.MoonTextureId or "") or ""
-    if string.find(moonId, "9709149431", 1, true) then isFullMoon = true end
-    local ct = Lighting.ClockTime
-    local isNight = (ct >= 18 or ct < 5)
-    local minsToNight = isNight and 0 or math.max(0, math.floor(18 - ct))
-    return isFullMoon, isNight, minsToNight
-end
-
-local function HasMirageIsland()
-    local roots = { workspace:FindFirstChild("_WorldOrigin"), workspace:FindFirstChild("Map"), workspace }
-    for _, root in ipairs(roots) do
-        if root then
-            for _, obj in ipairs(root:GetDescendants()) do
-                local n = string.lower(obj.Name)
-                if string.find(n, "mystic", 1, true) or string.find(n, "mirage", 1, true) then
-                    return true
-                end
-            end
+pcall(function()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, nm in ipairs({ "KaitunV4AllInOneUI", "KaitunV4KuKemUI" }) do
+            local old = pg:FindFirstChild(nm)
+            if old then old:Destroy() end
         end
     end
-    return false
-end
+end)
 
-local function BuildFormText()
-    local function cb(v) return v and "☑" or "☐" end
-    local lines = {
-        "FORM UP RACE V4 FULL GEAR BLOX FRUITS",
-        "",
-        "PHẦN 1: GẠT CẦN (LEVER)",
-        cb(FormState.p1_templeUnlocked) .. " Đã mở khóa Temple of Time",
-        cb(FormState.p1_leverPulled)    .. " Đã gạt Lever",
-        cb(FormState.p1_doorOpened)     .. " Đã mở cửa Trial",
-        cb(FormState.p1_threeDiffRaces) .. " Chuẩn bị 3 người khác Race",
-        cb(FormState.p1_fullMoon)       .. " Chờ Full Moon",
-        cb(FormState.p1_allV3Active)    .. " Cả 3 người bật Race V3",
-        cb(FormState.p1_trialEntered)   .. " Mở cửa Trial",
-        "",
-        "PHẦN 2: TRIAL LẦN 1",
-        cb(FormState.p2_trial1Done)     .. " Hoàn thành Trial Race",
-        cb(FormState.p2_pvpWon)         .. " Chiến thắng PvP",
-        cb(FormState.p2_gotGearOrb)     .. " Nhận quả cầu Gear",
-        cb(FormState.p2_placedClock)    .. " Đặt Gear vào Ancient Clock",
-        cb(FormState.p2_v4Unlocked)     .. " Mở khóa Race V4",
-        "",
-        "PHẦN 3: NÂNG CẤP GEAR",
-    }
-    for i = 1, 5 do
-        table.insert(lines, cb(FormState.p3_trialsDone >= i)    .. " Trial lần " .. (i + 1))
-        table.insert(lines, cb(FormState.p3_gearsUnlocked >= i) .. " Mở khóa Gear " .. i)
-        table.insert(lines, cb(FormState.p3_trainingsDone >= i) .. " Hoàn thành Training " .. i)
-        if i < 5 then table.insert(lines, "") end
-    end
-    table.insert(lines, "")
-    table.insert(lines, "PHẦN 4: KIỂM TRA FULL GEAR")
-    table.insert(lines, cb(FormState.p4_allBranches)  .. " Đã mở khóa tất cả nhánh nâng cấp")
-    table.insert(lines, cb(FormState.p4_allTrainings) .. " Đã hoàn thành các cấp Training")
-    table.insert(lines, cb(FormState.p4_fullGear)     .. " Đã đạt Full Gear")
-    table.insert(lines, cb(FormState.p4_raceChecked)  .. " Kiểm tra trạng thái Race V4")
-    table.insert(lines, cb(FormState.p4_proofSaved)   .. " Chụp ảnh bằng chứng")
-    table.insert(lines, "")
-    table.insert(lines, "PHẦN 5: BÀN GIAO")
-    table.insert(lines, "Tên khách: " .. tostring(cfg.Handover.CustomerName or ""))
-    table.insert(lines, "Tên tài khoản: " .. tostring(cfg.Handover.AccountName or LocalPlayer.Name))
-    table.insert(lines, "Race: " .. tostring(cfg.Handover.Race or GetPlayerRace(LocalPlayer)))
-    table.insert(lines, "Giá cày: " .. tostring(cfg.Handover.Price or ""))
-    table.insert(lines, "Người cày: " .. tostring(cfg.Handover.BoosterName or ""))
-    table.insert(lines, "Trạng thái: " .. tostring(cfg.Handover.Status or "Chưa hoàn thành"))
-    return table.concat(lines, "\n")
-end
-
-local function SaveProofAndCopy(text)
-    local fileName = "kaitun_v4_proof_" .. LocalPlayer.Name .. ".txt"
-    if type(writefile) == "function" then
-        pcall(function() writefile(fileName, text) end)
-    end
-    local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
-    if type(clip) == "function" then
-        pcall(function() clip(text) end)
-    end
-end
-
-local function UpdateFormProgress()
-    local curRace = GetPlayerRace(LocalPlayer)
-    if cfg.Handover.Race == "" or cfg.Handover.Race == "Auto" then
-        cfg.Handover.Race = curRace
-    end
-
-    local templeDoor = InvokeCommF("CheckTempleDoor")
-    FormState.p1_templeUnlocked = (templeDoor == true)
-    FormState.p1_leverPulled = FormState.p1_templeUnlocked
-    FormState.p1_doorOpened = FormState.p1_templeUnlocked
-
-    local targets = { cfg.Accounts.MainUpGear, cfg.Accounts.Help1, cfg.Accounts.Help2 }
-    local races, rCount = {}, 0
-    for _, uname in ipairs(targets) do
-        local p = Players:FindFirstChild(uname)
-        if p then
-            local r = GetPlayerRace(p)
-            if r ~= "Unknown" and not races[r] then
-                races[r] = true
-                rCount = rCount + 1
-            end
-        end
-    end
-    FormState.p1_threeDiffRaces = (rCount >= 3)
-    FormState.p1_fullMoon = GetMoonStatus()
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hrp and hrp.Position.Y > 2500 then
-        FormState.p1_allV3Active = true
-        FormState.p1_trialEntered = true
-    end
-
-    local v4Data = InvokeCommF("UpgradeRace", "Check")
-    local tier = (type(v4Data) == "table") and (tonumber(v4Data.Tier or v4Data.Completed or 0) or 0) or 0
-    local train = (type(v4Data) == "table") and (tonumber(v4Data.Training or v4Data.Trainings or tier) or tier) or tier
-
-    if tier >= 1 then
-        FormState.p2_trial1Done = true
-        FormState.p2_pvpWon = true
-        FormState.p2_gotGearOrb = true
-        FormState.p2_placedClock = true
-        FormState.p2_v4Unlocked = true
-    end
-
-    local gearLvl = math.clamp(tier - 1, 0, 5)
-    local trainLvl = math.clamp(train - 1, 0, 5)
-    FormState.p3_trialsDone = math.max(FormState.p3_trialsDone, gearLvl)
-    FormState.p3_gearsUnlocked = math.max(FormState.p3_gearsUnlocked, gearLvl)
-    FormState.p3_trainingsDone = math.max(FormState.p3_trainingsDone, trainLvl)
-
-    FormState.p4_allBranches = (FormState.p3_gearsUnlocked >= 5)
-    FormState.p4_allTrainings = (FormState.p3_trainingsDone >= 5)
-    FormState.p4_fullGear = FormState.p4_allBranches and FormState.p4_allTrainings
-    FormState.p4_raceChecked = true
-
-    if FormState.p4_fullGear and not proofCaptured then
-        proofCaptured = true
-        FormState.p4_proofSaved = true
-        cfg.Handover.Status = "Hoàn thành Full Gear"
-        SaveProofAndCopy(BuildFormText())
-    end
-end
-
--- =========================================================
--- GIAO DIỆN MENU NHỎ GỌN (3 TAB: CHỨC NĂNG | KHO & TỘC | FORM)
--- =========================================================
 local function EnableDrag(frame, handle)
-        local dragging, dragInput, startPos, startFramePos
+    local dragging, dragInput, startPos, startFramePos
     handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true; startPos = input.Position; startFramePos = frame.Position
@@ -829,261 +694,200 @@ local function EnableDrag(frame, handle)
     end)
 end
 
-local function BuildMenu()
+local function BuildUI()
     local pg = LocalPlayer:WaitForChild("PlayerGui")
     local C_BG, C_ROW, C_ROW_INFO = Color3.fromRGB(7, 13, 34), Color3.fromRGB(13, 27, 62), Color3.fromRGB(10, 20, 48)
     local C_GOLD, C_AMBER, C_WHITE = Color3.fromRGB(255, 200, 0), Color3.fromRGB(235, 118, 22), Color3.fromRGB(246, 248, 255)
     local C_MUTE, C_ON, C_OFF = Color3.fromRGB(170, 192, 232), Color3.fromRGB(45, 210, 130), Color3.fromRGB(58, 72, 108)
-    local C_BLUE_G, C_RED_G = Color3.fromRGB(65, 195, 255), Color3.fromRGB(255, 85, 95)
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "KaitunV4AllInOneUI"
+    gui.Name = "KaitunV4KuKemUI"
     gui.ResetOnSpawn = false
     gui.DisplayOrder = 999999
     gui.IgnoreGuiInset = true
     gui.Parent = pg
 
-    local dock = Instance.new("TextButton")
-    dock.Size = UDim2.new(0, 122, 0, 26)
-    dock.Position = UDim2.new(0, 10, 0, 10)
-    dock.BackgroundColor3 = C_BG
-    dock.Text = ""
-    dock.AutoButtonColor = false
-    dock.Parent = gui
-    Instance.new("UICorner", dock).CornerRadius = UDim.new(1, 0)
-    local ds = Instance.new("UIStroke"); ds.Color = C_GOLD; ds.Thickness = 1.4; ds.Parent = dock
-    local dk = Instance.new("Frame"); dk.Size = UDim2.new(0, 18, 0, 18); dk.Position = UDim2.new(1, -22, 0.5, -9); dk.BackgroundColor3 = C_ON; dk.BorderSizePixel = 0; dk.Parent = dock
-    Instance.new("UICorner", dk).CornerRadius = UDim.new(1, 0)
-    local dt = Instance.new("TextLabel"); dt.Size = UDim2.new(1, -30, 1, 0); dt.Position = UDim2.new(0, 9, 0, 0); dt.BackgroundTransparency = 1; dt.TextColor3 = C_GOLD; dt.Font = Enum.Font.GothamBlack; dt.TextSize = 10; dt.TextXAlignment = Enum.TextXAlignment.Left; dt.Text = "MENU V4"; dt.Parent = dock
-    EnableDrag(dock, dock)
+    -- Khung Redeem Key KuKem (chỉ chặn khi RequireKey = true và chưa Verified)
+    local keyGate = Instance.new("Frame")
+    keyGate.Size = UDim2.new(0, 340, 0, 184)
+    keyGate.Position = UDim2.new(0.5, -170, 0.5, -92)
+    keyGate.BackgroundColor3 = C_BG
+    keyGate.BorderSizePixel = 0
+    keyGate.Visible = (cfg.KuKem.RequireKey == true and cfg.KuKem.Verified ~= true)
+    keyGate.Parent = gui
+    Instance.new("UICorner", keyGate).CornerRadius = UDim.new(0, 8)
+    local ks = Instance.new("UIStroke"); ks.Color = C_GOLD; ks.Thickness = 1.4; ks.Parent = keyGate
 
+    local kt = Instance.new("TextLabel"); kt.Size = UDim2.new(1, -20, 0, 26); kt.Position = UDim2.new(0, 10, 0, 10); kt.BackgroundTransparency = 1; kt.TextColor3 = C_GOLD; kt.Font = Enum.Font.GothamBlack; kt.TextSize = 15; kt.Text = "KUKEM KEY REDEEM"; kt.Parent = keyGate
+    local kBox = Instance.new("TextBox"); kBox.Size = UDim2.new(1, -24, 0, 32); kBox.Position = UDim2.new(0, 12, 0, 46); kBox.BackgroundColor3 = C_ROW; kBox.TextColor3 = C_WHITE; kBox.PlaceholderText = "Nhập key KuKem (VD: KUKEM-XXXX)"; kBox.Font = Enum.Font.GothamBold; kBox.TextSize = 11; kBox.ClearTextOnFocus = false; kBox.Text = cfg.KuKem.Key or ""; kBox.Parent = keyGate
+    Instance.new("UICorner", kBox).CornerRadius = UDim.new(0, 5)
+    local kMsg = Instance.new("TextLabel"); kMsg.Size = UDim2.new(1, -24, 0, 22); kMsg.Position = UDim2.new(0, 12, 0, 82); kMsg.BackgroundTransparency = 1; kMsg.TextColor3 = C_MUTE; kMsg.Font = Enum.Font.GothamBold; kMsg.TextSize = 9; kMsg.Text = "Hỗ trợ lưu key tự động qua Auto Save Config"; kMsg.Parent = keyGate
+
+    local redeemBtn = Instance.new("TextButton"); redeemBtn.Size = UDim2.new(0.48, -14, 0, 30); redeemBtn.Position = UDim2.new(0, 12, 0, 112); redeemBtn.BackgroundColor3 = C_GOLD; redeemBtn.TextColor3 = C_BG; redeemBtn.Font = Enum.Font.GothamBlack; redeemBtn.TextSize = 10; redeemBtn.Text = "REDEEM KEY"; redeemBtn.Parent = keyGate
+    Instance.new("UICorner", redeemBtn).CornerRadius = UDim.new(0, 5)
+    local getKeyBtn = Instance.new("TextButton"); getKeyBtn.Size = UDim2.new(0.48, -14, 0, 30); getKeyBtn.Position = UDim2.new(0.52, 2, 0, 112); getKeyBtn.BackgroundColor3 = C_ROW; getKeyBtn.TextColor3 = C_GOLD; getKeyBtn.Font = Enum.Font.GothamBlack; getKeyBtn.TextSize = 10; getKeyBtn.Text = "COPY LINK KEY"; getKeyBtn.Parent = keyGate
+    Instance.new("UICorner", getKeyBtn).CornerRadius = UDim.new(0, 5)
+    local skipBtn = Instance.new("TextButton"); skipBtn.Size = UDim2.new(1, -24, 0, 22); skipBtn.Position = UDim2.new(0, 12, 0, 150); skipBtn.BackgroundColor3 = C_ROW_INFO; skipBtn.TextColor3 = C_MUTE; skipBtn.Font = Enum.Font.GothamBold; skipBtn.TextSize = 9; skipBtn.Text = "Mở menu tạm (không khóa)"; skipBtn.Parent = keyGate
+    Instance.new("UICorner", skipBtn).CornerRadius = UDim.new(0, 4)
+
+    -- Main Menu
     local bg = Instance.new("Frame")
-    bg.Size = UDim2.new(0, 560, 0, 340)
-    bg.Position = UDim2.new(0.5, -280, 0.5, -170)
+    bg.Size = UDim2.new(0, 560, 0, 336)
+    bg.Position = UDim2.new(0.5, -280, 0.5, -168)
     bg.BackgroundColor3 = C_BG
     bg.BorderSizePixel = 0
+    bg.Visible = not keyGate.Visible
     bg.Parent = gui
     Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 9)
-    local bs = Instance.new("UIStroke"); bs.Color = C_GOLD; bs.Thickness = 1.2; bs.Transparency = 0.25; bs.Parent = bg
+    local bs = Instance.new("UIStroke"); bs.Color = C_GOLD; bs.Thickness = 1.2; bs.Parent = bg
+    EnableDrag(bg, bg)
 
     local scale = Instance.new("UIScale"); scale.Parent = bg
     local function fit()
-        local cam = workspace.CurrentCamera
-        if not cam then return end
-        local vp = cam.ViewportSize
-        scale.Scale = math.clamp(math.min((vp.X - 18) / 560, (vp.Y - 18) / 340), 0.45, 1.0)
+        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+        scale.Scale = math.clamp(math.min((vp.X - 18) / 560, (vp.Y - 18) / 336), 0.45, 1.0)
     end
     fit()
-    workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(fit)
 
-    local dragBar = Instance.new("Frame"); dragBar.Size = UDim2.new(1, 0, 0, 50); dragBar.BackgroundTransparency = 1; dragBar.Parent = bg
-    EnableDrag(bg, dragBar)
-
-    local function setVis(vis)
-        bg.Visible = vis
-        TweenService:Create(dk, TweenInfo.new(0.15), {
-            Position = vis and UDim2.new(1, -22, 0.5, -9) or UDim2.new(0, 4, 0.5, -9),
-            BackgroundColor3 = vis and C_ON or C_OFF,
-        }):Play()
-    end
-    dock.MouseButton1Click:Connect(function() setVis(not bg.Visible) end)
-
-    local title = Instance.new("TextLabel"); title.Size = UDim2.new(0, 240, 0, 22); title.Position = UDim2.new(0, 12, 0, 7); title.BackgroundTransparency = 1; title.TextColor3 = C_GOLD; title.Font = Enum.Font.GothamBlack; title.TextSize = 17; title.TextXAlignment = Enum.TextXAlignment.Left; title.Text = "KAITUN AUTO UP V4"; title.Parent = bg
-    local upTag = Instance.new("TextLabel"); upTag.Size = UDim2.new(0, 320, 0, 15); upTag.Position = UDim2.new(0, 12, 0, 29); upTag.BackgroundTransparency = 1; upTag.TextColor3 = C_MUTE; upTag.Font = Enum.Font.GothamBold; upTag.TextSize = 9; upTag.TextXAlignment = Enum.TextXAlignment.Left; upTag.Text = "UpGear: " .. tostring(cfg.Accounts.MainUpGear); upTag.Parent = bg
+    local title = Instance.new("TextLabel"); title.Size = UDim2.new(0, 280, 0, 22); title.Position = UDim2.new(0, 12, 0, 8); title.BackgroundTransparency = 1; title.TextColor3 = C_GOLD; title.Font = Enum.Font.GothamBlack; title.TextSize = 16; title.TextXAlignment = Enum.TextXAlignment.Left; title.Text = "KAITUN V4 · KUKEM + AUTO SAVE"; title.Parent = bg
+    local upTag = Instance.new("TextLabel"); upTag.Size = UDim2.new(0, 360, 0, 15); upTag.Position = UDim2.new(0, 12, 0, 30); upTag.BackgroundTransparency = 1; upTag.TextColor3 = C_MUTE; upTag.Font = Enum.Font.GothamBold; upTag.TextSize = 9; upTag.TextXAlignment = Enum.TextXAlignment.Left; upTag.Text = "UpGear: " .. cfg.Accounts.MainUpGear; upTag.Parent = bg
     uiRefs.upGearTag = upTag
 
-    local closeBtn = Instance.new("TextButton"); closeBtn.Size = UDim2.new(0, 22, 0, 22); closeBtn.Position = UDim2.new(1, -30, 0, 9); closeBtn.BackgroundColor3 = C_ROW; closeBtn.TextColor3 = C_GOLD; closeBtn.Font = Enum.Font.GothamBlack; closeBtn.TextSize = 11; closeBtn.Text = "✕"; closeBtn.Parent = bg
+    local saveBtn = Instance.new("TextButton"); saveBtn.Size = UDim2.new(0, 84, 0, 22); saveBtn.Position = UDim2.new(1, -122, 0, 9); saveBtn.BackgroundColor3 = C_ON; saveBtn.TextColor3 = C_BG; saveBtn.Font = Enum.Font.GothamBlack; saveBtn.TextSize = 9; saveBtn.Text = "LƯU CONFIG"; saveBtn.Parent = bg
+    Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 4)
+    saveBtn.MouseButton1Click:Connect(function() SaveConfigNow(true) end)
+
+    local closeBtn = Instance.new("TextButton"); closeBtn.Size = UDim2.new(0, 26, 0, 22); closeBtn.Position = UDim2.new(1, -34, 0, 9); closeBtn.BackgroundColor3 = C_ROW; closeBtn.TextColor3 = C_GOLD; closeBtn.Font = Enum.Font.GothamBlack; closeBtn.TextSize = 11; closeBtn.Text = "✕"; closeBtn.Parent = bg
     Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
-    closeBtn.MouseButton1Click:Connect(function() setVis(false) end)
+    closeBtn.MouseButton1Click:Connect(function() bg.Visible = false end)
 
-    -- Thanh chọn Tab (Chức năng | Kho & Tộc | Form V4)
-    local tabBar = Instance.new("Frame"); tabBar.Size = UDim2.new(0, 240, 0, 22); tabBar.Position = UDim2.new(1, -276, 0, 9); tabBar.BackgroundTransparency = 1; tabBar.Parent = bg
-    local tabButtons = {}
-    local tabPages = {}
+    local leftCol = Instance.new("ScrollingFrame"); leftCol.Size = UDim2.new(0, 262, 0, 244); leftCol.Position = UDim2.new(0, 12, 0, 52); leftCol.BackgroundTransparency = 1; leftCol.ScrollBarThickness = 2; leftCol.CanvasSize = UDim2.new(0, 0, 0, 0); leftCol.AutomaticCanvasSize = Enum.AutomaticSize.Y; leftCol.Parent = bg
+    local ll = Instance.new("UIListLayout"); ll.Padding = UDim.new(0, 3); ll.Parent = leftCol
 
-    local function switchTab(key)
-        activeTab = key
-        for k, page in pairs(tabPages) do page.Visible = (k == key) end
-        for k, btn in pairs(tabButtons) do
-            btn.BackgroundColor3 = (k == key) and C_GOLD or C_ROW
-            btn.TextColor3 = (k == key) and C_BG or C_GOLD
-        end
-    end
-
-    local function makeTabBtn(key, label, xs)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(0.33, -3, 1, 0)
-        b.Position = UDim2.new(xs, 0, 0, 0)
-        b.BackgroundColor3 = C_ROW
-        b.TextColor3 = C_GOLD
-        b.Font = Enum.Font.GothamBlack
-        b.TextSize = 9
-        b.Text = label
-        b.Parent = tabBar
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-        b.MouseButton1Click:Connect(function() switchTab(key) end)
-        tabButtons[key] = b
-    end
-    makeTabBtn("MAIN", "CHỨC NĂNG", 0)
-    makeTabBtn("SCAN", "KHO & TỘC", 0.335)
-    makeTabBtn("FORM", "FORM P1-P5", 0.67)
-
-    local function makePage(key)
-        local f = Instance.new("Frame")
-        f.Size = UDim2.new(1, -24, 0, 252)
-        f.Position = UDim2.new(0, 12, 0, 50)
-        f.BackgroundTransparency = 1
-        f.Visible = false
-        f.Parent = bg
-        tabPages[key] = f
-        return f
-    end
-
-    local pageMain = makePage("MAIN")
-    local pageScan = makePage("SCAN")
-    local pageForm = makePage("FORM")
-
-    local function makeCol(parent, x, w)
-        local col = Instance.new("ScrollingFrame")
-        col.Size = UDim2.new(0, w, 1, 0)
-        col.Position = UDim2.new(0, x, 0, 0)
-        col.BackgroundTransparency = 1
-        col.ScrollBarThickness = 2
-        col.ScrollBarImageColor3 = C_GOLD
-        col.CanvasSize = UDim2.new(0, 0, 0, 0)
-        col.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        col.Parent = parent
-        local l = Instance.new("UIListLayout"); l.Padding = UDim.new(0, 3); l.Parent = col
-        return col
-    end
-
-    -- ================= TAB 1: CHỨC NĂNG =================
-    local mLeft, mRight = makeCol(pageMain, 0, 262), makeCol(pageMain, 270, 266)
+    local rightCol = Instance.new("ScrollingFrame"); rightCol.Size = UDim2.new(0, 264, 0, 244); rightCol.Position = UDim2.new(0, 284, 0, 52); rightCol.BackgroundTransparency = 1; rightCol.ScrollBarThickness = 2; rightCol.CanvasSize = UDim2.new(0, 0, 0, 0); rightCol.AutomaticCanvasSize = Enum.AutomaticSize.Y; rightCol.Parent = bg
+    local rl = Instance.new("UIListLayout"); rl.Padding = UDim.new(0, 3); rl.Parent = rightCol
 
     local function addSwitch(parent, label, getter, setter)
         local row = Instance.new("Frame"); row.Size = UDim2.new(1, 0, 0, 24); row.BackgroundColor3 = C_ROW; row.BorderSizePixel = 0; row.Parent = parent
         Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-        local t = Instance.new("TextLabel"); t.Size = UDim2.new(0.74, -8, 1, 0); t.Position = UDim2.new(0, 8, 0, 0); t.BackgroundTransparency = 1; t.TextColor3 = C_WHITE; t.Font = Enum.Font.GothamBold; t.TextSize = 9; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = label; t.Parent = row
-        local track = Instance.new("TextButton"); track.Size = UDim2.new(0, 40, 0, 15); track.Position = UDim2.new(1, -46, 0.5, -7); track.Text = ""; track.AutoButtonColor = false; track.Parent = row
-        Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-        local knob = Instance.new("Frame"); knob.Size = UDim2.new(0, 11, 0, 11); knob.Position = UDim2.new(0, 2, 0.5, -5); knob.BackgroundColor3 = C_WHITE; knob.BorderSizePixel = 0; knob.Parent = track
-        Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-        local function refresh(instant)
+        local t = Instance.new("TextLabel"); t.Size = UDim2.new(0.75, -8, 1, 0); t.Position = UDim2.new(0, 8, 0, 0); t.BackgroundTransparency = 1; t.TextColor3 = C_WHITE; t.Font = Enum.Font.GothamBold; t.TextSize = 9; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = label; t.Parent = row
+        local btn = Instance.new("TextButton"); btn.Size = UDim2.new(0, 44, 0, 16); btn.Position = UDim2.new(1, -50, 0.5, -8); btn.Font = Enum.Font.GothamBlack; btn.TextSize = 8; btn.Parent = row
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+        local function ref()
             local on = getter()
-            local dur = instant and 0 or 0.14
-            TweenService:Create(track, TweenInfo.new(dur), { BackgroundColor3 = on and C_ON or C_OFF }):Play()
-            TweenService:Create(knob, TweenInfo.new(dur), { Position = on and UDim2.new(1, -13, 0.5, -5) or UDim2.new(0, 2, 0.5, -5) }):Play()
+            btn.Text = on and "ON" or "OFF"
+            btn.BackgroundColor3 = on and C_ON or C_OFF
+            btn.TextColor3 = on and C_BG or C_WHITE
         end
-        refresh(true)
-        table.insert(toggleRefreshers, function() refresh(false) end)
-        track.MouseButton1Click:Connect(function()
-            setter(not getter())
-            if not cfg.TrialSettings.AutoDoneTrial then StopTween() end
-            refresh(false)
-        end)
+        ref()
+        btn.MouseButton1Click:Connect(function() setter(not getter()); ref(); MarkDirty() end)
     end
 
-    local function addInput(parent, label, placeholder, getter, setter)
-        local row = Instance.new("Frame"); row.Size = UDim2.new(1, 0, 0, 23); row.BackgroundColor3 = C_ROW; row.BorderSizePixel = 0; row.Parent = parent
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-        local t = Instance.new("TextLabel"); t.Size = UDim2.new(0.36, -6, 1, 0); t.Position = UDim2.new(0, 8, 0, 0); t.BackgroundTransparency = 1; t.TextColor3 = C_WHITE; t.Font = Enum.Font.GothamBold; t.TextSize = 9; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = label; t.Parent = row
-        local box = Instance.new("TextBox"); box.Size = UDim2.new(0.62, -6, 0, 17); box.Position = UDim2.new(0.38, 0, 0.5, -8); box.BackgroundColor3 = C_BG; box.TextColor3 = C_GOLD; box.PlaceholderText = placeholder; box.Font = Enum.Font.GothamBold; box.TextSize = 9; box.ClearTextOnFocus = false; box.Text = tostring(getter() or ""); box.Parent = row
-        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
-        box.FocusLost:Connect(function()
-            local val = Trim(box.Text)
-            if val ~= "" then setter(val) else box.Text = tostring(getter() or "") end
-        end)
-    end
+    addSwitch(leftCol, "Auto Save Config", function() return cfg.Misc.AutoSaveConfig end, function(v) cfg.Misc.AutoSaveConfig = v end)
+    addSwitch(leftCol, "Auto Trial (Bay 150 -> NPC)", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
+    addSwitch(leftCol, "Auto Reset Help (PvP)", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
+    addSwitch(leftCol, "Auto Train V4 (Y)", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
+    addSwitch(leftCol, "Hop Full Moon (<5p)", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
+    addSwitch(leftCol, "Hop Đảo Bí Ẩn", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
+    addSwitch(leftCol, "Auto Random + Store Fruit", function() return cfg.Misc.AutoRandomFruit end, function(v) cfg.Misc.AutoRandomFruit = v; cfg.Misc.AutoStoreFruit = v end)
 
-    addSwitch(mLeft, "Auto Trial (Bay 150 Cây -> Ấn NPC)", function() return cfg.TrialSettings.AutoDoneTrial end, function(v) cfg.TrialSettings.AutoDoneTrial = v end)
-    addSwitch(mLeft, "Auto Reset Help (Nhường PvP)", function() return cfg.TrialSettings.AutoResetHelp end, function(v) cfg.TrialSettings.AutoResetHelp = v end)
-    addSwitch(mLeft, "Auto Train V4 (Bật Y)", function() return cfg.TrialSettings.AutoTrainV4 end, function(v) cfg.TrialSettings.AutoTrainV4 = v end)
-    addSwitch(mLeft, "Hop Full Moon (<5p)", function() return cfg.HopSettings.AutoHopFullMoon end, function(v) cfg.HopSettings.AutoHopFullMoon = v end)
-    addSwitch(mLeft, "Hop Đảo Bí Ẩn", function() return cfg.HopSettings.AutoHopMirage end, function(v) cfg.HopSettings.AutoHopMirage = v end)
-    addSwitch(mLeft, "Sync JobId Help", function() return cfg.HopSettings.SyncHelpJobId end, function(v) cfg.HopSettings.SyncHelpJobId = v end)
-    addSwitch(mLeft, "Auto Random Fruit", function() return cfg.Misc.AutoRandomFruit end, function(v) cfg.Misc.AutoRandomFruit = v end)
-    addSwitch(mLeft, "Auto Store Fruit", function() return cfg.Misc.AutoStoreFruit end, function(v) cfg.Misc.AutoStoreFruit = v end)
+    local keyInput = Instance.new("TextBox"); keyInput.Size = UDim2.new(1, 0, 0, 24); keyInput.BackgroundColor3 = C_ROW; keyInput.TextColor3 = C_GOLD; keyInput.PlaceholderText = "Key KuKem"; keyInput.Font = Enum.Font.GothamBold; keyInput.TextSize = 9; keyInput.ClearTextOnFocus = false; keyInput.Text = cfg.KuKem.Key or ""; keyInput.Parent = rightCol
+    Instance.new("UICorner", keyInput).CornerRadius = UDim.new(0, 4)
+    local redeemTabBtn = Instance.new("TextButton"); redeemTabBtn.Size = UDim2.new(1, 0, 0, 24); redeemTabBtn.BackgroundColor3 = C_AMBER; redeemTabBtn.TextColor3 = C_WHITE; redeemTabBtn.Font = Enum.Font.GothamBlack; redeemTabBtn.TextSize = 9; redeemTabBtn.Text = cfg.KuKem.Verified and "KUKEM: ĐÃ KÍCH HOẠT (REDEEM LẠI)" or "REDEEM KUKEM KEY"; redeemTabBtn.Parent = rightCol
+    Instance.new("UICorner", redeemTabBtn).CornerRadius = UDim.new(0, 4)
 
-    -- Hành động nhanh + Gear 1..5 + Accounts
-    local actRow = Instance.new("Frame"); actRow.Size = UDim2.new(1, 0, 0, 24); actRow.BackgroundTransparency = 1; actRow.Parent = mRight
-    local hopBtn = Instance.new("TextButton"); hopBtn.Size = UDim2.new(0.5, -2, 1, 0); hopBtn.BackgroundColor3 = C_GOLD; hopBtn.TextColor3 = C_BG; hopBtn.Font = Enum.Font.GothamBlack; hopBtn.TextSize = 9; hopBtn.Text = "HOP NGAY"; hopBtn.Parent = actRow
-    Instance.new("UICorner", hopBtn).CornerRadius = UDim.new(0, 4)
-    hopBtn.MouseButton1Click:Connect(function() task.spawn(function() HopServerReal("MANUAL") end) end)
-
-    local rollBtn = Instance.new("TextButton"); rollBtn.Size = UDim2.new(0.5, -2, 1, 0); rollBtn.Position = UDim2.new(0.5, 2, 0, 0); rollBtn.BackgroundColor3 = C_ROW; rollBtn.TextColor3 = C_GOLD; rollBtn.Font = Enum.Font.GothamBlack; rollBtn.TextSize = 9; rollBtn.Text = "ROLL + STORE"; rollBtn.Parent = actRow
-    Instance.new("UICorner", rollBtn).CornerRadius = UDim.new(0, 4)
-    local rs = Instance.new("UIStroke"); rs.Color = C_AMBER; rs.Thickness = 1; rs.Parent = rollBtn
-    rollBtn.MouseButton1Click:Connect(function() task.spawn(function() RollFruitReal() end) end)
-
-    local tpRow = Instance.new("Frame"); tpRow.Size = UDim2.new(1, 0, 0, 22); tpRow.BackgroundTransparency = 1; tpRow.Parent = mRight
-    local function makeTp(txt, xs, ws, tgt)
-        local b = Instance.new("TextButton"); b.Size = UDim2.new(ws, -2, 1, 0); b.Position = UDim2.new(xs, 0, 0, 0); b.BackgroundColor3 = C_ROW_INFO; b.TextColor3 = C_GOLD; b.Font = Enum.Font.GothamBlack; b.TextSize = 8; b.Text = txt; b.Parent = tpRow
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-        b.MouseButton1Click:Connect(function() TeleportGate(tgt) end)
-    end
-    makeTp("TP Tiki", 0, 0.34, "Tiki"); makeTp("TP Hydra", 0.34, 0.33, "Hydra"); makeTp("TP Mission", 0.67, 0.33, "Mission")
-
-    for i = 1, 5 do
-        local row = Instance.new("Frame"); row.Size = UDim2.new(1, 0, 0, 22); row.BackgroundColor3 = C_ROW; row.BorderSizePixel = 0; row.Parent = mRight
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-        local t = Instance.new("TextLabel"); t.Size = UDim2.new(0.55, -8, 1, 0); t.Position = UDim2.new(0, 8, 0, 0); t.BackgroundTransparency = 1; t.TextColor3 = C_WHITE; t.Font = Enum.Font.GothamBold; t.TextSize = 9; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = "Gear " .. i; t.Parent = row
-        local btn = Instance.new("TextButton"); btn.Size = UDim2.new(0, 74, 0, 16); btn.Position = UDim2.new(1, -80, 0.5, -8); btn.BackgroundColor3 = C_ROW_INFO; btn.Font = Enum.Font.GothamBlack; btn.TextSize = 8; btn.Parent = row
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
-        local function refG()
-            local isRed = (cfg.GearSequence[i] == "b")
-            btn.Text = isRed and "RED (Đỏ)" or "BLUE (Xanh)"
-            btn.TextColor3 = isRed and C_RED_G or C_BLUE_G
-        end
-        refG(); table.insert(toggleRefreshers, refG)
-        btn.MouseButton1Click:Connect(function() cfg.GearSequence[i] = (cfg.GearSequence[i] == "b") and "a" or "b"; refG() end)
-    end
-
-    addInput(mRight, "UpGear", "MainUpGear", function() return cfg.Accounts.MainUpGear end, function(v) cfg.Accounts.MainUpGear = v end)
-    addInput(mRight, "Help 1", "Help1", function() return cfg.Accounts.Help1 end, function(v) cfg.Accounts.Help1 = v end)
-    addInput(mRight, "Help 2", "Help2", function() return cfg.Accounts.Help2 end, function(v) cfg.Accounts.Help2 = v end)
-
-    -- ================= TAB 2: KHO ĐỒ & TỘC V3/V4 =================
-    local topScan = Instance.new("Frame"); topScan.Size = UDim2.new(1, 0, 0, 24); topScan.Position = UDim2.new(0, 0, 0, 0); topScan.BackgroundTransparency = 1; topScan.Parent = pageScan
-    local filterBtn = Instance.new("TextButton"); filterBtn.Size = UDim2.new(0.5, -3, 1, 0); filterBtn.BackgroundColor3 = C_ROW; filterBtn.TextColor3 = C_GOLD; filterBtn.Font = Enum.Font.GothamBlack; filterBtn.TextSize = 9; filterBtn.Text = "Lọc kho đồ: " .. cfg.Scanner.RarityFilter; filterBtn.Parent = topScan
-    Instance.new("UICorner", filterBtn).CornerRadius = UDim.new(0, 4)
-
-    local rescanBtn = Instance.new("TextButton"); rescanBtn.Size = UDim2.new(0.5, -3, 1, 0); rescanBtn.Position = UDim2.new(0.5, 3, 0, 0); rescanBtn.BackgroundColor3 = C_GOLD; rescanBtn.TextColor3 = C_BG; rescanBtn.Font = Enum.Font.GothamBlack; rescanBtn.TextSize = 9; rescanBtn.Text = "QUÉT KHO ĐỒ BLOX FRUITS"; rescanBtn.Parent = topScan
-    Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 4)
-
-    local scanBox = Instance.new("Frame"); scanBox.Size = UDim2.new(1, 0, 0, 222); scanBox.Position = UDim2.new(0, 0, 0, 28); scanBox.BackgroundColor3 = C_ROW_INFO; scanBox.BorderSizePixel = 0; scanBox.Parent = pageScan
+    local scanBox = Instance.new("Frame"); scanBox.Size = UDim2.new(1, 0, 0, 156); scanBox.BackgroundColor3 = C_ROW_INFO; scanBox.BorderSizePixel = 0; scanBox.Parent = rightCol
     Instance.new("UICorner", scanBox).CornerRadius = UDim.new(0, 5)
-    local scanScroll = Instance.new("ScrollingFrame"); scanScroll.Size = UDim2.new(1, -10, 1, -8); scanScroll.Position = UDim2.new(0, 5, 0, 4); scanScroll.BackgroundTransparency = 1; scanScroll.ScrollBarThickness = 2; scanScroll.ScrollBarImageColor3 = C_GOLD; scanScroll.CanvasSize = UDim2.new(0, 0, 0, 0); scanScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y; scanScroll.Parent = scanBox
-    local scanLbl = Instance.new("TextLabel"); scanLbl.Size = UDim2.new(1, -4, 0, 0); scanLbl.AutomaticSize = Enum.AutomaticSize.Y; scanLbl.BackgroundTransparency = 1; scanLbl.TextColor3 = C_WHITE; scanLbl.Font = Enum.Font.GothamMedium; scanLbl.TextSize = 10; scanLbl.TextXAlignment = Enum.TextXAlignment.Left; scanLbl.TextYAlignment = Enum.TextYAlignment.Top; scanLbl.TextWrapped = true; scanLbl.Text = "Đang quét kho Blox Fruits..."; scanLbl.Parent = scanScroll
-    uiRefs.scanLbl = scanLbl
+    local scanLbl = Instance.new("TextLabel"); scanLbl.Size = UDim2.new(1, -10, 1, -8); scanLbl.Position = UDim2.new(0, 5, 0, 4); scanLbl.BackgroundTransparency = 1; scanLbl.TextColor3 = C_WHITE; scanLbl.Font = Enum.Font.GothamMedium; scanLbl.TextSize = 9; scanLbl.TextXAlignment = Enum.TextXAlignment.Left; scanLbl.TextYAlignment = Enum.TextYAlignment.Top; scanLbl.TextWrapped = true; scanLbl.Text = "Đang quét kho Blox Fruits..."; scanLbl.Parent = scanBox
 
-    local function refreshScan()
-        task.spawn(function() scanLbl.Text = ScanBloxFruitsStorageOnly() end)
+    local scanBtn = Instance.new("TextButton"); scanBtn.Size = UDim2.new(1, 0, 0, 24); scanBtn.BackgroundColor3 = C_GOLD; scanBtn.TextColor3 = C_BG; scanBtn.Font = Enum.Font.GothamBlack; scanBtn.TextSize = 9; scanBtn.Text = "QUÉT KHO ĐỒ & TỘC V3/V4"; scanBtn.Parent = rightCol
+    Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 4)
+    scanBtn.MouseButton1Click:Connect(function() task.spawn(function() scanLbl.Text = ScanBloxFruitsStorageOnly() end) end)
+
+    local statusBar = Instance.new("Frame"); statusBar.Size = UDim2.new(1, -24, 0, 24); statusBar.Position = UDim2.new(0, 12, 1, -30); statusBar.BackgroundColor3 = C_ROW_INFO; statusBar.BorderSizePixel = 0; statusBar.Parent = bg
+    Instance.new("UICorner", statusBar).CornerRadius = UDim.new(0, 4)
+    local statusLbl = Instance.new("TextLabel"); statusLbl.Size = UDim2.new(1, -12, 1, 0); statusLbl.Position = UDim2.new(0, 6, 0, 0); statusLbl.BackgroundTransparency = 1; statusLbl.TextColor3 = C_GOLD; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 9; statusLbl.TextXAlignment = Enum.TextXAlignment.Left; statusLbl.Text = "Sẵn sàng · AutoSave: " .. (cfg.Misc.AutoSaveConfig and "ON" or "OFF"); statusLbl.Parent = statusBar
+    uiRefs.status = statusLbl
+
+    local function handleRedeem(srcText)
+        local ok, msg = RedeemKuKemKey(srcText)
+        kMsg.Text = msg
+        SetStatus(msg)
+        if ok then
+            keyGate.Visible = false
+            bg.Visible = true
+            keyInput.Text = cfg.KuKem.Key
+            redeemTabBtn.Text = "KUKEM: ĐÃ KÍCH HOẠT (REDEEM LẠI)"
+        end
     end
-    local filters = { "All", "Mythical", "Legendary", "Rare", "Uncommon", "Common" }
-    local fIdx = 2
-    filterBtn.MouseButton1Click:Connect(function()
-        fIdx = (fIdx % #filters) + 1
-        cfg.Scanner.RarityFilter = filters[fIdx]
-        filterBtn.Text = "Lọc kho đồ: " .. cfg.Scanner.RarityFilter
-        refreshScan()
+
+    redeemBtn.MouseButton1Click:Connect(function() handleRedeem(kBox.Text) end)
+    redeemTabBtn.MouseButton1Click:Connect(function() handleRedeem(keyInput.Text) end)
+    getKeyBtn.MouseButton1Click:Connect(function()
+        SetClipboardSafe(cfg.KuKem.GetKeyUrl)
+        kMsg.Text = "Đã copy link lấy key KuKem."
     end)
-    rescanBtn.MouseButton1Click:Connect(refreshScan)
-
-    -- ================= TAB 3: FORM P1 - P5 =================
-    local fLeft, fRight = makeCol(pageForm, 0, 220), makeCol(pageForm, 228, 308)
-    addInput(fLeft, "Khách", "Tên khách", function() return cfg.Handover.CustomerName end, function(v) cfg.Handover.CustomerName = v end)
-    addInput(fLeft, "Tài khoản", "Tên acc", function() return cfg.Handover.AccountName end, function(v) cfg.Handover.AccountName = v end)
-    addInput(fLeft, "Giá cày", "VD: 50k", function() return cfg.Handover.Price end, function(v) cfg.Handover.Price = v end)
-    addInput(fLeft, "Người cày", "Tên người cày", function() return cfg.Handover.BoosterName end, function(v) cfg.Handover.BoosterName = v end)
-
-    local copyFormBtn = Instance.new("TextButton"); copyFormBtn.Size = UDim2.new(1, 0, 0, 26); copyFormBtn.BackgroundColor3 = C_GOLD; copyFormBtn.TextColor3 = C_BG; copyFormBtn.Font = Enum.Font.GothamBlack; copyFormBtn.TextSize = 9; copyFormBtn.Text = "COPY & LƯU FORM BÀN GIAO"; copyFormBtn.Parent = fLeft
-    Instance.new("UICorner", copyFormBtn).CornerRadius = UDim.new(0, 4)
-    copyFormBtn.MouseButton1Click:Connect(function()
-        SaveProofAndCopy(BuildFormText())
-        SetStatus("Đã copy & lưu Form bàn giao!")
+    skipBtn.MouseButton1Click:Connect(function()
+        keyGate.Visible = false
+        bg.Visible = true
     end)
 
-    local formBox = Instance.new("Frame"); formBox.Size = UDim2.new(1, 0, 0, 248); formBox.BackgroundColor3 = C_ROW_INFO; formBox.BorderSizePixel = 0; formBox.Parent = fRight
-    Instance.new("UICorner", formBox).CornerRadius = UDim.new(0, 5)
-    local formScroll = Instance.new("ScrollingFrame"); formScroll.Size = UDim2.new(1, -8, 1, -6); formScroll.Position = UDim2.new(0, 4, 0, 3); formScroll.BackgroundTransparency = 1; formScroll.ScrollBarThickness = 2; formScroll.ScrollBarImageColor3 = C_GOLD; formScroll.CanvasSize = UDim2.new(0, 0, 0, 0); formScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y; formScroll.Parent = formBox
-    local formLbl = Instance.new("TextLabel"); formLbl.Size = UDim2.new(1, -4, 0, 0); formLbl.AutomaticSize = Enum.AutomaticSize.Y; formLbl.BackgroundTransparency = 1; formLbl.TextColor3 = C_WHITE; for
+    task.spawn(function() scanLbl.Text = ScanBloxFruitsStorageOnly() end)
+end
+
+BuildUI()
+
+-- =========================================================
+-- VÒNG LẶP CHẠY AN TOÀN
+-- =========================================================
+task.spawn(function()
+            while task.wait(6) do
+        pcall(function()
+            if cfg.Misc.AutoRandomFruit then RollFruitReal() elseif cfg.Misc.AutoStoreFruit then StoreAllFruitsReal() end
+        end)
+    end
+end)
+
+task.spawn(function()
+    while task.wait(1.2) do
+        pcall(RunAutoTrialFly)
+        pcall(function()
+            if uiRefs.upGearTag then
+                uiRefs.upGearTag.Text = string.format(
+                    "UpGear: %s (%s · %s) | %s | KuKem:%s",
+                    tostring(cfg.Accounts.MainUpGear), GetRole(), GetPlayerRace(LocalPlayer),
+                    FormatUptime(os.clock() - StartTime), cfg.KuKem.Verified and "OK" or "NO"
+                )
+            end
+        end)
+        pcall(function()
+            if GetRole() == "MainUpGear" then
+                WriteSyncJob(game.JobId)
+                if not hopBusy and (cfg.HopSettings.AutoHopFullMoon or cfg.HopSettings.AutoHopMirage) then
+                    local sky = Lighting:FindFirstChildOfClass("Sky")
+                    local isFM = sky and string.find(tostring(sky.MoonTextureId or ""), "9709149431", 1, true) ~= nil
+                    local mins = (Lighting.ClockTime >= 18 or Lighting.ClockTime < 5) and 0 or math.max(0, math.floor(18 - Lighting.ClockTime))
+                    if (cfg.HopSettings.AutoHopFullMoon and not isFM and mins > (cfg.HopSettings.NearFullMoonMins or 5)) or #Players:GetPlayers() >= (cfg.HopSettings.MaxPlayers or 5) then
+                        HopServerReal("FULL_MOON")
+                    end
+                end
+            elseif (GetRole() == "Help1" or GetRole() == "Help2") and cfg.HopSettings.SyncHelpJobId and not hopBusy then
+                local sync = ReadSyncJob()
+                if sync and sync.placeId == game.PlaceId and sync.jobId and sync.jobId ~= game.JobId and os.clock() - lastHopTick > (cfg.HopSettings.HopCooldown or 12) then
+                    lastHopTick = os.clock()
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, sync.jobId, LocalPlayer)
+                end
+            end
+        end)
+        pcall(function()
+            if GetRole() == "MainUpGear" and cfg.TrialSettings.AutoTrainV4 then
+                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if hrp and hrp.Position.Y <= 2500 then
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
+                    task.wait(0.08)
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Y, false, game)
+                end
+            end
+        end)
+    end
+end)
