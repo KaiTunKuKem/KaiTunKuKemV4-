@@ -1,11 +1,13 @@
 -- KuKem Premium | Kaitun Blox Fruits (Delta / Mobile Executor)
--- Fix: Auto Quest, Gom quái (Gather), Đánh quái (Fast Attack), Tăng phạm vi sát thương
+-- Fix: Auto Farm (Quest + Tween/Move + Equip + Skill), Tăng OE (Fast Attack / Combo / No-CD), Gom quái (Bring Mob), Status Box
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 local Workspace = game:GetService("Workspace")
 local CoreGui = game:GetService("CoreGui")
 
@@ -20,9 +22,9 @@ local State = {
 	AutoFarmLevel = true,
 	AutoGather = true,
 	AutoAttack = true,
+	AutoOE = true, -- Tăng OE: Fast Attack + Skill Z/X/C/V + Hitbox
 	AutoRedeemCodes = true,
-	DamageRangeEnabled = true,
-	DamageRange = 85, -- 45 / 85 / 140 studs
+	DamageRange = 110, -- 55 / 110 / 180
 	MaxStatCap = 2800,
 	Checklist = {
 		MaxLevel = false,
@@ -38,17 +40,32 @@ local State = {
 		Yama = false,
 		Tushita = false,
 		PullLever = false,
+		QuestName = "None",
 		QuestStatus = "Init...",
+		StatusLine = "Booting KuKem Premium...",
+		OEStatus = "OE: ON",
+		GatherStatus = "Gather: 0",
 		MobCount = 0,
 		LastCodeStatus = "Auto",
 	},
 }
 
-local RangePresets = { 45, 85, 140 }
+local Logs = {}
+local function pushStatus(msg)
+	State.Details.StatusLine = msg
+	table.insert(Logs, 1, os.date("%H:%M:%S") .. " | " .. msg)
+	if #Logs > 6 then
+		table.remove(Logs)
+	end
+end
+
+local RangePresets = { 55, 110, 180 }
 local rangeIndex = 2
 local RedeemedCodes = {}
-local ExpandedParts = {} -- [BasePart] = Vector3 originalSize
+local ExpandedParts = {}
 local lastQuestAttempt = 0
+local lastSkillTime = 0
+local activeTween = nil
 
 local BL_CODES = {
 	"LIGHTNINGABUSE", "KITT_RESET", "SUB2OFFICIALNOOBIE", "AXIORE", "BIGNEWS",
@@ -97,7 +114,7 @@ local function saveProgress()
 	local ok, encoded = pcall(function() return HttpService:JSONEncode(payload) end)
 	if ok then safeWriteFile(SAVE_FILE, encoded) end
 	saveCodes()
-	State.Details.QuestStatus = "Đã lưu!"
+	pushStatus("Đã lưu tiến trình & code")
 end
 
 local function loadProgress()
@@ -108,9 +125,7 @@ local function loadProgress()
 			for k, v in pairs(decoded.Checklist or {}) do
 				if State.Checklist[k] ~= nil then State.Checklist[k] = v end
 			end
-			if type(decoded.DamageRange) == "number" then
-				State.DamageRange = decoded.DamageRange
-			end
+			if type(decoded.DamageRange) == "number" then State.DamageRange = decoded.DamageRange end
 		end
 	end
 	loadCodes()
@@ -193,6 +208,7 @@ local isRedeeming = false
 local function redeemAllCodes(force)
 	if isRedeeming then return end
 	isRedeeming = true
+	pushStatus("Đang nhập All Code...")
 	task.spawn(function()
 		local comm = getCommF()
 		local rf = getRedeemRemote()
@@ -204,16 +220,17 @@ local function redeemAllCodes(force)
 				RedeemedCodes[code] = true
 				added += 1
 				State.Details.LastCodeStatus = code
-				task.wait(0.35)
+				task.wait(0.3)
 			end
 		end
 		saveCodes()
 		State.Details.LastCodeStatus = added > 0 and ("+" .. added) or "OK"
+		pushStatus("Hoàn tất nhập code (" .. State.Details.LastCodeStatus .. ")")
 		isRedeeming = false
 	end)
 end
 
--- ================= QUEST & FARM HELPERS =================
+-- ================= QUEST & MOVEMENT =================
 local function getQuestByLevel(level)
 	local sea = getSeaName()
 	if sea == "Sea 1" then
@@ -236,16 +253,13 @@ end
 
 local function hasActiveQuest()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	if not pg then return false end
-	local main = pg:FindFirstChild("Main")
+	local main = pg and pg:FindFirstChild("Main")
 	if not main then return false end
-	local quest = main:FindFirstChild("Quest")
-	if quest and quest:IsA("GuiObject") and quest.Visible then
-		return true
-	end
-	local qFrame = main:FindFirstChild("QuestFrame")
-	if qFrame and qFrame:IsA("GuiObject") and qFrame.Visible then
-		return true
+	for _, name in ipairs({ "Quest", "QuestFrame" }) do
+		local q = main:FindFirstChild(name)
+		if q and q:IsA("GuiObject") and q.Visible then
+			return true
+		end
 	end
 	return false
 end
@@ -262,25 +276,33 @@ end
 local function moveTo(cf)
 	local _, _, hrp = ensureHRP()
 	if not hrp then return end
+	local dist = (hrp.Position - cf.Position).Magnitude
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.AssemblyAngularVelocity = Vector3.zero
-	hrp.CFrame = cf
+
+	if dist > 45 then
+		if activeTween then
+			pcall(function() activeTween:Cancel() end)
+		end
+		local duration = math.clamp(dist / 320, 0.12, 1.4)
+		activeTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = cf })
+		activeTween:Play()
+	else
+		hrp.CFrame = cf
+	end
 end
 
 local function equipWeapon()
 	local char = LocalPlayer.Character
 	local bp = LocalPlayer:FindFirstChild("Backpack")
-	if not char or not bp then return end
+	if not char or not bp then return nil end
 	local equipped = char:FindFirstChildOfClass("Tool")
 	if equipped then return equipped end
 
-	local priority = { "Melee", "Sword", "Blox Fruit" }
-	for _, kind in ipairs(priority) do
-		for _, tool in ipairs(bp:GetChildren()) do
-			if tool:IsA("Tool") and (tool.ToolTip == kind or kind == "Melee") then
-				tool.Parent = char
-				return tool
-			end
+	for _, tool in ipairs(bp:GetChildren()) do
+		if tool:IsA("Tool") and (tool.ToolTip == "Melee" or tool.ToolTip == "Sword" or tool.ToolTip == "Blox Fruit") then
+			tool.Parent = char
+			return tool
 		end
 	end
 	return nil
@@ -288,47 +310,10 @@ end
 
 local function matchesMob(model, mobName)
 	if not mobName or mobName == "" then return true end
-	local lowerName = string.lower(model.Name)
-	local lowerTarget = string.lower(mobName)
-	return string.find(lowerName, lowerTarget, 1, true) ~= nil
+	return string.find(string.lower(model.Name), string.lower(mobName), 1, true) ~= nil
 end
 
--- ================= TĂNG PHẠM VI SÁT THƯƠNG & GOM QUÁI =================
-local function applyDamageRange(enemy, hrp)
-	if not State.DamageRangeEnabled or not hrp then return end
-	local scale = math.clamp(State.DamageRange / 20, 1.5, 8.5)
-	if not ExpandedParts[hrp] then
-		ExpandedParts[hrp] = hrp.Size
-	end
-	local base = ExpandedParts[hrp]
-	local targetSize = Vector3.new(
-		math.clamp(base.X * scale, 18, 65),
-		math.clamp(base.Y * scale, 18, 65),
-		math.clamp(base.Z * scale, 18, 65)
-	)
-	pcall(function()
-		hrp.Size = targetSize
-		hrp.Transparency = 1
-		hrp.CanCollide = false
-	end)
-	for _, part in ipairs(enemy:GetChildren()) do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-			pcall(function() part.CanCollide = false end)
-		end
-	end
-end
-
-local function restoreExpandedParts()
-	for part, origSize in pairs(ExpandedParts) do
-		if part and part.Parent then
-			pcall(function()
-				part.Size = origSize
-			end)
-		end
-		ExpandedParts[part] = nil
-	end
-end
-
+-- ================= TĂNG OE (OE HITBOX + FAST ATTACK + SKILL) =================
 local function setSimulationRadius()
 	pcall(function()
 		if typeof(sethiddenproperty) == "function" then
@@ -338,132 +323,182 @@ local function setSimulationRadius()
 	end)
 end
 
-local function gatherAndFindEnemies(centerPos, mobName)
-	local enemiesFolder = Workspace:FindFirstChild("Enemies")
-	if not enemiesFolder then return nil, 0 end
+local function applyOE(enemy, root)
+	if not State.AutoOE or not root then return end
+	setSimulationRadius()
+	if not ExpandedParts[root] then
+		ExpandedParts[root] = root.Size
+	end
+	local scale = math.clamp(State.DamageRange / 18, 2.0, 10.0)
+	local base = ExpandedParts[root]
+	pcall(function()
+		root.Size = Vector3.new(
+			math.clamp(base.X * scale, 24, 80),
+			math.clamp(base.Y * scale, 24, 80),
+			math.clamp(base.Z * scale, 24, 80)
+		)
+		root.Transparency = 1
+		root.CanCollide = false
+	end)
+	for _, part in ipairs(enemy:GetChildren()) do
+		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+			pcall(function() part.CanCollide = false end)
+		end
+	end
+end
 
-	local radius = State.DamageRangeEnabled and State.DamageRange or 35
-	local gatherSpot = centerPos + Vector3.new(0, -4, -6)
-	local valid = {}
+local function restoreOE()
+	for part, origSize in pairs(ExpandedParts) do
+		if part and part.Parent then
+			pcall(function() part.Size = origSize end)
+		end
+		ExpandedParts[part] = nil
+	end
+end
 
-	for _, mob in ipairs(enemiesFolder:GetChildren()) do
+local function triggerSkillsOE()
+	if not State.AutoOE then return end
+	if (os.clock() - lastSkillTime) < 1.1 then return end
+	lastSkillTime = os.clock()
+	for _, key in ipairs({ Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C }) do
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, key, false, game)
+			task.wait(0.03)
+			VirtualInputManager:SendKeyEvent(false, key, false, game)
+		end)
+	end
+end
+
+-- ================= GOM QUÁI (BRING MOB) =================
+local function gatherMobs(centerPos, mobName)
+	local enemies = Workspace:FindFirstChild("Enemies")
+	if not enemies then return nil, 0 end
+
+	local radius = State.DamageRange
+	local list = {}
+	for _, mob in ipairs(enemies:GetChildren()) do
 		local hum = mob:FindFirstChildOfClass("Humanoid")
 		local root = mob:FindFirstChild("HumanoidRootPart")
 		if hum and root and hum.Health > 0 and matchesMob(mob, mobName) then
 			local dist = (root.Position - centerPos).Magnitude
 			if dist <= radius then
-				table.insert(valid, { mob = mob, hum = hum, root = root, dist = dist })
+				table.insert(list, { mob = mob, hum = hum, root = root, dist = dist })
 			end
 		end
 	end
 
-	table.sort(valid, function(a, b) return a.dist < b.dist end)
+	table.sort(list, function(a, b) return a.dist < b.dist end)
 
-	if State.AutoGather and #valid > 0 then
+	if State.AutoGather and #list > 0 then
 		setSimulationRadius()
-		for i, entry in ipairs(valid) do
-			local offset = Vector3.new(((i % 3) - 1) * 2.2, 0, -math.floor(i / 3) * 2.2)
+		local anchor = centerPos + Vector3.new(0, -3, -5)
+		for i, item in ipairs(list) do
+			local slot = CFrame.new(anchor + Vector3.new(((i % 4) - 1.5) * 2.5, 0, -math.floor(i / 4) * 2.5))
 			pcall(function()
-				entry.root.AssemblyLinearVelocity = Vector3.zero
-				entry.root.AssemblyAngularVelocity = Vector3.zero
-				entry.root.CanCollide = false
-				entry.root.CFrame = CFrame.new(gatherSpot + offset)
+				item.root.AssemblyLinearVelocity = Vector3.zero
+				item.root.AssemblyAngularVelocity = Vector3.zero
+				item.root.CanCollide = false
+				item.root.CFrame = slot
 			end)
-			applyDamageRange(entry.mob, entry.root)
+			applyOE(item.mob, item.root)
 		end
+		State.Details.GatherStatus = "Gom " .. #list .. " quái"
+	else
+		State.Details.GatherStatus = "0 quái"
 	end
 
-	return valid[1] and valid[1].mob or nil, #valid
+	return list[1] and list[1].mob or nil, #list
 end
 
 -- ================= AUTO ĐÁNH QUÁI =================
-local function performAttack(tool)
+local function attackEnemy(tool)
 	if not State.AutoAttack then return end
 	pcall(function()
 		VirtualUser:CaptureController()
-		VirtualUser:Button2Down(Vector2.new(0, 0), Workspace.CurrentCamera.CFrame)
+		VirtualUser:Button1Down(Vector2.new(0, 0), Workspace.CurrentCamera.CFrame)
 		task.wait(0.02)
-		VirtualUser:Button2Up(Vector2.new(0, 0), Workspace.CurrentCamera.CFrame)
+		VirtualUser:Button1Up(Vector2.new(0, 0), Workspace.CurrentCamera.CFrame)
 	end)
 	if tool then
 		pcall(function() tool:Activate() end)
 	end
+	triggerSkillsOE()
 end
 
--- ================= AUTO FARM LEVEL + QUEST LOOP =================
+-- ================= AUTO FARM LEVEL LOOP =================
 local function runAutoFarmLevelStep()
 	if not (State.Running and State.AutoFarmLevel) then
-		restoreExpandedParts()
+		restoreOE()
 		return
 	end
 
-	local char, hum, hrp = ensureHRP()
+	local _, _, hrp = ensureHRP()
 	if not hrp then
-		State.Details.QuestStatus = "Chờ nhân vật..."
+		State.Details.QuestStatus = "Chờ nhân vật"
+		pushStatus("Chờ nhân vật hồi sinh...")
 		return
 	end
 
 	local level = getBasicStats()
 	if level >= State.MaxStatCap then
 		State.Checklist.MaxLevel = true
-		State.Details.QuestStatus = "MAX LEVEL"
-		restoreExpandedParts()
+		State.Details.QuestStatus = "MAX LV"
+		pushStatus("Đã đạt Max Level")
+		restoreOE()
 		return
 	end
 
 	local qName, qNum, mobName, qPos = getQuestByLevel(level)
+	State.Details.QuestName = qName
 	local comm = getCommF()
 
-	-- 1. Tự nhận nhiệm vụ
 	if not hasActiveQuest() then
-		State.Details.QuestStatus = "Nhận Q: " .. qName
+		State.Details.QuestStatus = "Nhận Q"
+		pushStatus("Di chuyển nhận nhiệm vụ: " .. qName)
 		moveTo(qPos * CFrame.new(0, 3, 0))
-		if comm and (os.clock() - lastQuestAttempt) >= 1.2 then
+		if comm and (os.clock() - lastQuestAttempt) >= 1.1 then
 			lastQuestAttempt = os.clock()
 			pcall(function() comm:InvokeServer("StartQuest", qName, qNum) end)
 		end
 		return
 	end
 
-	-- 2. Gom quái & mở rộng phạm vi sát thương quanh vị trí farm
-	local farmAnchor = qPos
-	local enemiesFolder = Workspace:FindFirstChild("Enemies")
-	if enemiesFolder then
-		for _, mob in ipairs(enemiesFolder:GetChildren()) do
+	local anchorPos = qPos.Position
+	local enemies = Workspace:FindFirstChild("Enemies")
+	if enemies then
+		for _, mob in ipairs(enemies:GetChildren()) do
 			local mHum = mob:FindFirstChildOfClass("Humanoid")
 			local mRoot = mob:FindFirstChild("HumanoidRootPart")
 			if mHum and mRoot and mHum.Health > 0 and matchesMob(mob, mobName) then
-				farmAnchor = mRoot.Position
+				anchorPos = mRoot.Position
 				break
 			end
 		end
 	end
 
-	local targetMob, count = gatherAndFindEnemies(farmAnchor, mobName)
+	local targetMob, count = gatherMobs(anchorPos, mobName)
 	State.Details.MobCount = count
 
 	if targetMob and targetMob:FindFirstChild("HumanoidRootPart") then
 		local tRoot = targetMob.HumanoidRootPart
-		State.Details.QuestStatus = string.format("Đánh %s (%d)", targetMob.Name, count)
+		State.Details.QuestStatus = "Đánh " .. count
+		pushStatus(string.format("Farm %s | Gom %d | OE %d", targetMob.Name, count, State.DamageRange))
 		local tool = equipWeapon()
-		local hoverCF = CFrame.lookAt(tRoot.Position + Vector3.new(0, 14, 0), tRoot.Position)
-		moveTo(hoverCF)
-		performAttack(tool)
+		moveTo(CFrame.lookAt(tRoot.Position + Vector3.new(0, 13, 0), tRoot.Position))
+		attackEnemy(tool)
 	else
-		State.Details.QuestStatus = "Tìm quái: " .. mobName
+		State.Details.QuestStatus = "Tìm quái"
+		pushStatus("Đang tìm quái: " .. mobName)
 		moveTo(qPos * CFrame.new(0, 22, 0))
 	end
 end
 
--- Noclip khi đang farm
 local noclipConn = RunService.Stepped:Connect(function()
-	if not State.Running or not State.AutoFarmLevel then return end
+	if not (State.Running and State.AutoFarmLevel) then return end
 	local char = LocalPlayer.Character
 	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and part.CanCollide then
-			part.CanCollide = false
-		end
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
 	end
 end)
 
@@ -482,7 +517,7 @@ local function refreshChecklist()
 	State.Checklist.CompletedAll = State.Checklist.MaxLevel and State.Checklist.CDK and State.Checklist.SoulGuitar and State.Checklist.Godhuman and State.Checklist.RaceV4
 end
 
--- ================= COMPACT UI + TOGGLE =================
+-- ================= COMPACT UI + STATUS + TOGGLE =================
 local COLORS = {
 	Bg = Color3.fromRGB(16, 18, 24),
 	Panel = Color3.fromRGB(24, 27, 36),
@@ -532,8 +567,8 @@ corner(ToggleBtn, 8)
 stroke(ToggleBtn, COLORS.Orange, 2)
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 560, 0, 345)
-Main.Position = UDim2.new(0.5, -280, 0.5, -172)
+Main.Size = UDim2.new(0, 580, 0, 385)
+Main.Position = UDim2.new(0.5, -290, 0.5, -192)
 Main.BackgroundColor3 = COLORS.Bg
 Main.BorderSizePixel = 0
 Main.Active = true
@@ -548,11 +583,11 @@ end)
 
 ScreenGui.Destroying:Connect(function()
 	if noclipConn then noclipConn:Disconnect() end
-	restoreExpandedParts()
+	restoreOE()
 end)
 
 local Top = Instance.new("Frame")
-Top.Size = UDim2.new(1, -12, 0, 38)
+Top.Size = UDim2.new(1, -12, 0, 36)
 Top.Position = UDim2.new(0, 6, 0, 6)
 Top.BackgroundColor3 = COLORS.Panel
 Top.Parent = Main
@@ -567,7 +602,7 @@ TopTitle.Font = Enum.Font.GothamBold
 TopTitle.TextSize = 13
 TopTitle.TextXAlignment = Enum.TextXAlignment.Left
 TopTitle.TextColor3 = COLORS.OrangeSoft
-TopTitle.Text = "KuKem Premium • Kaitun Full A-Z"
+TopTitle.Text = "KuKem Premium • Kaitun + OE + Gom Quái"
 TopTitle.Parent = Top
 
 local Pill = Instance.new("TextLabel")
@@ -582,15 +617,15 @@ Pill.Parent = Top
 corner(Pill, 6)
 
 local Left = Instance.new("Frame")
-Left.Size = UDim2.new(0.54, -9, 1, -56)
-Left.Position = UDim2.new(0, 6, 0, 50)
+Left.Size = UDim2.new(0.54, -9, 1, -108)
+Left.Position = UDim2.new(0, 6, 0, 48)
 Left.BackgroundColor3 = COLORS.Panel
 Left.Parent = Main
 corner(Left, 8)
 stroke(Left, COLORS.Orange, 1.2)
 
 local StatsBox = Instance.new("TextLabel")
-StatsBox.Size = UDim2.new(1, -12, 0, 82)
+StatsBox.Size = UDim2.new(1, -12, 0, 72)
 StatsBox.Position = UDim2.new(0, 6, 0, 6)
 StatsBox.BackgroundColor3 = COLORS.Card
 StatsBox.Font = Enum.Font.Code
@@ -601,17 +636,16 @@ StatsBox.TextColor3 = COLORS.Text
 StatsBox.Text = "Loading..."
 StatsBox.Parent = Left
 corner(StatsBox, 6)
-stroke(StatsBox, COLORS.OrangeSoft, 1)
 
 local Grid = Instance.new("Frame")
-Grid.Size = UDim2.new(1, -12, 1, -98)
-Grid.Position = UDim2.new(0, 6, 0, 94)
+Grid.Size = UDim2.new(1, -12, 1, -86)
+Grid.Position = UDim2.new(0, 6, 0, 84)
 Grid.BackgroundTransparency = 1
 Grid.Parent = Left
 
 local gl = Instance.new("UIGridLayout")
-gl.CellSize = UDim2.new(0.5, -3, 0, 30)
-gl.CellPadding = UDim2.new(0, 6, 0, 6)
+gl.CellSize = UDim2.new(0.5, -3, 0, 28)
+gl.CellPadding = UDim2.new(0, 6, 0, 5)
 gl.Parent = Grid
 
 local function addBtn(text, fn)
@@ -628,40 +662,30 @@ local function addBtn(text, fn)
 	return b
 end
 
-addBtn("FARM: ON/OFF", function() State.AutoFarmLevel = not State.AutoFarmLevel end)
-addBtn("GOM QUÁI: ON/OFF", function() State.AutoGather = not State.AutoGather end)
-addBtn("ĐÁNH: ON/OFF", function() State.AutoAttack = not State.AutoAttack end)
-local rangeBtn = addBtn("RANGE: 85", function()
+addBtn("FARM: ON/OFF", function() State.AutoFarmLevel = not State.AutoFarmLevel; pushStatus("Farm: " .. tostring(State.AutoFarmLevel)) end)
+addBtn("GOM QUÁI: ON/OFF", function() State.AutoGather = not State.AutoGather; pushStatus("Gom: " .. tostring(State.AutoGather)) end)
+local oeBtn = addBtn("OE: ON", function() State.AutoOE = not State.AutoOE; if not State.AutoOE then restoreOE() end; pushStatus("OE: " .. tostring(State.AutoOE)) end)
+local rangeBtn = addBtn("RANGE: 110", function()
 	rangeIndex = (rangeIndex % #RangePresets) + 1
 	State.DamageRange = RangePresets[rangeIndex]
-	State.DamageRangeEnabled = true
+	pushStatus("Range OE: " .. State.DamageRange)
 end)
 addBtn("STATS M→D→S", function() State.AutoStats = not State.AutoStats end)
 addBtn("ALL CODES", function() redeemAllCodes(true) end)
 addBtn("SAVE PROG", function() saveProgress() end)
 addBtn("PAUSE / RUN", function()
 	State.Running = not State.Running
-	if not State.Running then restoreExpandedParts() end
+	if not State.Running then restoreOE() end
+	pushStatus(State.Running and "Tiếp tục chạy" or "Đã tạm dừng")
 end)
 
 local Right = Instance.new("Frame")
-Right.Size = UDim2.new(0.46, -9, 1, -56)
-Right.Position = UDim2.new(0.54, 3, 0, 50)
+Right.Size = UDim2.new(0.46, -9, 1, -108)
+Right.Position = UDim2.new(0.54, 3, 0, 48)
 Right.BackgroundColor3 = COLORS.Panel
 Right.Parent = Main
 corner(Right, 8)
 stroke(Right, COLORS.Orange, 1.2)
-
-local RightTitle = Instance.new("TextLabel")
-RightTitle.Size = UDim2.new(1, -12, 0, 24)
-RightTitle.Position = UDim2.new(0, 6, 0, 6)
-RightTitle.BackgroundTransparency = 1
-RightTitle.Font = Enum.Font.GothamBold
-RightTitle.TextSize = 11
-RightTitle.TextXAlignment = Enum.TextXAlignment.Left
-RightTitle.TextColor3 = COLORS.OrangeSoft
-RightTitle.Text = "MỤC TIÊU (ĐỎ = CHƯA | XANH = ĐẠT)"
-RightTitle.Parent = Right
 
 local Rows = {}
 local Goals = {
@@ -675,8 +699,8 @@ local Goals = {
 
 for i, g in ipairs(Goals) do
 	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -12, 0, 32)
-	row.Position = UDim2.new(0, 6, 0, 34 + (i - 1) * 38)
+	row.Size = UDim2.new(1, -12, 0, 31)
+	row.Position = UDim2.new(0, 6, 0, 6 + (i - 1) * 35)
 	row.BackgroundColor3 = COLORS.Card
 	row.Parent = Right
 	corner(row, 6)
@@ -702,7 +726,22 @@ for i, g in ipairs(Goals) do
 	Rows[g[1]] = { dot = dot, lbl = lbl }
 end
 
--- ================= AUTO LOOPS =================
+-- Status Log Box dưới cùng
+local StatusBox = Instance.new("TextLabel")
+StatusBox.Size = UDim2.new(1, -12, 0, 52)
+StatusBox.Position = UDim2.new(0, 6, 1, -58)
+StatusBox.BackgroundColor3 = COLORS.Panel
+StatusBox.Font = Enum.Font.Code
+StatusBox.TextSize = 10
+StatusBox.TextXAlignment = Enum.TextXAlignment.Left
+StatusBox.TextYAlignment = Enum.TextYAlignment.Top
+StatusBox.TextColor3 = COLORS.OrangeSoft
+StatusBox.Text = "STATUS | Ready"
+StatusBox.Parent = Main
+corner(StatusBox, 7)
+stroke(StatusBox, COLORS.Orange, 1.2)
+
+-- ================= LOOPS =================
 if State.AutoRedeemCodes then
 	task.delay(1, function() redeemAllCodes(false) end)
 end
@@ -711,7 +750,7 @@ task.spawn(function()
 	while ScreenGui.Parent do
 		runAutoStatsStep()
 		runAutoFarmLevelStep()
-		task.wait(0.18)
+		task.wait(0.15)
 	end
 end)
 
@@ -723,14 +762,18 @@ task.spawn(function()
 
 		Pill.Text = State.Running and "AUTO ON" or "PAUSED"
 		Pill.BackgroundColor3 = State.Running and COLORS.Green or COLORS.Red
-		rangeBtn.Text = string.format("RANGE: %d", State.DamageRange)
+		oeBtn.Text = State.AutoOE and "OE: ON" or "OE: OFF"
+		rangeBtn.Text = "RANGE: " .. State.DamageRange
 
 		StatsBox.Text = string.format(
-			" Lv:%d | %s | %s | Mobs:%d\n M:%d D:%d S:%d (Pts:%d)\n %s | Code:%s",
-			lv, State.Details.Sea, State.Details.Race, State.Details.MobCount,
+			" Lv:%d | %s | %s\n M:%d D:%d S:%d (Pts:%d)\n %s | %s",
+			lv, State.Details.Sea, State.Details.Race,
 			m, d, s, pts,
-			State.Details.QuestStatus, State.Details.LastCodeStatus
+			State.Details.QuestStatus, State.Details.GatherStatus
 		)
+
+		local logPreview = table.concat(Logs, "\n")
+		StatusBox.Text = " STATUS LOG:\n " .. (logPreview ~= "" and logPreview or State.Details.StatusLine)
 
 		for key, r in pairs(Rows) do
 			local ok = State.Checklist[key] == true
@@ -739,6 +782,6 @@ task.spawn(function()
 			r.lbl.TextColor3 = col
 		end
 
-		task.wait(0.5)
+		task.wait(0.45)
 	end
 end)
