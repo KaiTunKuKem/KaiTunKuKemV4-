@@ -1,6 +1,5 @@
 -- KuKem Premium | Kaitun Blox Fruits (Delta / Mobile Executor)
--- Fix: Lock Quest (nhận 1 lần, xong mới nhận tiếp), Gom quái + Đánh quái, Tăng OE, Stats M->D->S, All Codes
--- UI nhỏ gọn + Status clipped/scroll không bao giờ tràn khung + Nút Toggle nổi
+-- Fix: Lệch nơi nhận Q (tìm NPC thật trong Workspace), Không nhận Q (thử nhiều payload CommF_ + dialogue), Auto Farm Level + Gom + Đánh + OE
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -24,7 +23,7 @@ local State = {
 	AutoAttack = true,
 	AutoOE = true,
 	AutoRedeemCodes = true,
-	Range = 100,
+	Range = 95,
 	MaxLevel = 2800,
 	HoverHeight = 11,
 	Checklist = {
@@ -52,7 +51,6 @@ local LockedQuest = {
 	Num = 1,
 	Mob = nil,
 	Pos = nil,
-	StartedAt = 0,
 	WasVisible = false,
 }
 
@@ -63,7 +61,7 @@ local function pushLog(msg)
 	if #Logs > 5 then table.remove(Logs) end
 end
 
-local RangePresets = { 55, 100, 160 }
+local RangePresets = { 55, 95, 150 }
 local rangeIdx = 2
 local RedeemedCodes = {}
 local ExpandedRoots = {}
@@ -244,30 +242,60 @@ local function redeemAllCodes(force)
 	end)
 end
 
--- ================= QUEST LOCK (NHẬN 1 LẦN, XONG MỚI NHẬN TIẾP) =================
-local function getQuestByLevel(level)
-	local sea = getSeaId()
-	if sea == 1 then
-		if level < 10 then return "BanditQuestLv1", 1, "Bandit", CFrame.new(1059, 17, 1544) end
-		if level < 15 then return "JungleQuest", 1, "Monkey", CFrame.new(-1598, 37, 153) end
-		if level < 30 then return "BuggyQuest1", 1, "Pirate", CFrame.new(-1141, 4, 3828) end
-		if level < 60 then return "DesertQuest", 1, "Desert Bandit", CFrame.new(894, 6, 4390) end
-		if level < 90 then return "SnowQuest", 1, "Snow Bandit", CFrame.new(1389, 87, -1298) end
-		if level < 120 then return "MarineQuest2", 1, "Chief Petty Officer", CFrame.new(-4840, 43, 4295) end
-		if level < 150 then return "SkyQuest", 1, "Sky Bandit", CFrame.new(-4839, 717, -2619) end
-		if level < 190 then return "PrisonQuest", 1, "Prisoner", CFrame.new(4854, 6, 738) end
-		if level < 250 then return "ColosseumQuest", 1, "Toga Warrior", CFrame.new(-1577, 8, -2985) end
-		return "MagmaQuest", 1, "Military Soldier", CFrame.new(-5313, 12, 8515)
-	elseif sea == 2 then
-		if level < 725 then return "Area1Quest", 1, "Raider", CFrame.new(-427, 73, 1835) end
-		if level < 775 then return "Area2Quest", 1, "Mercenary", CFrame.new(635, 73, 918) end
-		if level < 875 then return "MarineQuest3", 1, "Marine Lieutenant", CFrame.new(-2440, 73, -3217) end
-		return "ZombieQuest", 1, "Zombie", CFrame.new(-5494, 49, -794)
-	else
-		if level < 1525 then return "PiratePortQuest", 1, "Pirate Millionaire", CFrame.new(-290, 43, 5580) end
-		if level < 1575 then return "AmazonQuest", 1, "Amazon Warrior", CFrame.new(5832, 51, -1105) end
-		return "MarineTreeIsland", 1, "Marine Commodore", CFrame.new(2179, 123, -6740)
+-- ================= QUEST TABLE + TÌM NPC THẬT TRONG MAP =================
+local QUEST_TABLE = {
+	Sea1 = {
+		{ min = 0,   max = 9,    q = "BanditQuestLv1",  n = 1, mob = "Bandit",               npc = "Bandit Quest Giver", fallback = CFrame.new(1059, 17, 1544) },
+		{ min = 10,  max = 14,   q = "JungleQuest",     n = 1, mob = "Monkey",               npc = "Adventurer",         fallback = CFrame.new(-1598, 37, 153) },
+		{ min = 15,  max = 29,   q = "BuggyQuest1",     n = 1, mob = "Pirate",               npc = "Pirate Quest Giver", fallback = CFrame.new(-1141, 4, 3828) },
+		{ min = 30,  max = 59,   q = "DesertQuest",     n = 1, mob = "Desert Bandit",        npc = "Desert Adventurer",  fallback = CFrame.new(894, 6, 4390) },
+		{ min = 60,  max = 89,   q = "SnowQuest",       n = 1, mob = "Snow Bandit",          npc = "Villager",           fallback = CFrame.new(1389, 87, -1298) },
+		{ min = 90,  max = 119,  q = "MarineQuest2",    n = 1, mob = "Chief Petty Officer",  npc = "Marine",             fallback = CFrame.new(-4840, 43, 4295) },
+		{ min = 120, max = 149,  q = "SkyQuest",        n = 1, mob = "Sky Bandit",           npc = "Sky Adventurer",     fallback = CFrame.new(-4839, 717, -2619) },
+		{ min = 150, max = 189,  q = "PrisonQuest",     n = 1, mob = "Prisoner",             npc = "Warden",             fallback = CFrame.new(4854, 6, 738) },
+		{ min = 190, max = 249,  q = "ColosseumQuest",  n = 1, mob = "Toga Warrior",         npc = "Colosseum Quest",    fallback = CFrame.new(-1577, 8, -2985) },
+		{ min = 250, max = 9999, q = "MagmaQuest",      n = 1, mob = "Military Soldier",     npc = "Magma Quest Giver",  fallback = CFrame.new(-5313, 12, 8515) },
+	},
+	Sea2 = {
+		{ min = 0,   max = 724,  q = "Area1Quest",      n = 1, mob = "Raider",               npc = "Area 1 Quest Giver", fallback = CFrame.new(-427, 73, 1835) },
+		{ min = 725, max = 774,  q = "Area2Quest",      n = 1, mob = "Mercenary",            npc = "Area 2 Quest Giver", fallback = CFrame.new(635, 73, 918) },
+		{ min = 775, max = 874,  q = "MarineQuest3",    n = 1, mob = "Marine Lieutenant",    npc = "Marine Quest",       fallback = CFrame.new(-2440, 73, -3217) },
+		{ min = 875, max = 9999, q = "ZombieQuest",     n = 1, mob = "Zombie",               npc = "Graveyard Quest",    fallback = CFrame.new(-5494, 49, -794) },
+	},
+	Sea3 = {
+		{ min = 0,    max = 1524, q = "PiratePortQuest", n = 1, mob = "Pirate Millionaire", npc = "Port Quest Giver",   fallback = CFrame.new(-290, 43, 5580) },
+		{ min = 1525, max = 1574, q = "AmazonQuest",     n = 1, mob = "Amazon Warrior",     npc = "Amazon Quest",       fallback = CFrame.new(5832, 51, -1105) },
+		{ min = 1575, max = 9999, q = "MarineTreeIsland",n = 1, mob = "Marine Commodore",   npc = "Tree Quest Giver",   fallback = CFrame.new(2179, 123, -6740) },
+	},
+}
+
+local function findNpcCFrame(npcHint, fallback)
+	local npcs = Workspace:FindFirstChild("NPCs")
+	if npcs then
+		for _, obj in ipairs(npcs:GetDescendants()) do
+			if obj:IsA("BasePart") and (obj.Name == "HumanoidRootPart" or obj.Name == "Head") then
+				local parentName = obj.Parent and string.lower(obj.Parent.Name) or ""
+				if npcHint and string.find(parentName, string.lower(npcHint), 1, true) then
+					return obj.CFrame * CFrame.new(0, 0, 3.5)
+				end
+			end
+		end
 	end
+	return fallback
+end
+
+local function getQuestByLevel(level)
+	local seaId = getSeaId()
+	local list = (seaId == 2 and QUEST_TABLE.Sea2) or (seaId == 3 and QUEST_TABLE.Sea3) or QUEST_TABLE.Sea1
+	local chosen = list[#list]
+	for _, entry in ipairs(list) do
+		if level >= entry.min and level <= entry.max then
+			chosen = entry
+			break
+		end
+	end
+	local npcCF = findNpcCFrame(chosen.npc, chosen.fallback)
+	return chosen.q, chosen.n, chosen.mob, npcCF
 end
 
 local function isQuestGuiVisible()
@@ -310,11 +338,36 @@ local function moveTo(cf)
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.AssemblyAngularVelocity = Vector3.zero
 	local d = (hrp.Position - cf.Position).Magnitude
-	if d > 250 then
+	if d > 260 then
 		hrp.CFrame = CFrame.new(hrp.Position:Lerp(cf.Position, 0.35))
 	else
 		hrp.CFrame = cf
 	end
+end
+
+local function tryStartQuest(qName, qNum, npcCF)
+	local _, _, hrp = ensureHRP()
+	if not hrp then return false end
+
+	-- Di chuyển đúng tới NPC trước khi gọi remote
+	if (hrp.Position - npcCF.Position).Magnitude > 14 then
+		moveTo(npcCF)
+		return false
+	end
+
+	local comm = getCommF()
+	if comm and (os.clock() - lastQuestCall) >= 0.9 then
+		lastQuestCall = os.clock()
+		local attempts = {
+			function() return comm:InvokeServer("StartQuest", qName, qNum) end,
+			function() return comm:InvokeServer("StartQuest", qName) end,
+		}
+		for _, fn in ipairs(attempts) do
+			pcall(fn)
+			if isQuestGuiVisible() then return true end
+		end
+	end
+	return isQuestGuiVisible()
 end
 
 local function equipWeapon()
@@ -414,7 +467,6 @@ local function autoAttack(tool)
 	end
 end
 
--- Chỉ nhận Q 1 lần; khi đã có Q thì khóa theo Q đó tới khi trả/hoàn thành mới nhận tiếp
 local function stepFarm()
 	if not (State.Running and State.AutoFarm) then
 		clearAnchor()
@@ -435,59 +487,50 @@ local function stepFarm()
 
 	local visible = isQuestGuiVisible()
 	if LockedQuest.WasVisible and not visible then
-		-- Đã hoàn thành / trả xong nhiệm vụ hiện tại -> mở khóa để nhận Q mới
 		LockedQuest.Active = false
 		pushLog("Done Q -> nhận Q mới")
 	end
 	LockedQuest.WasVisible = visible
 
+	local qName, qNum, mobName, npcCF = getQuestByLevel(level)
+
 	if not LockedQuest.Active and not visible then
-		local qName, qNum, mobName, qPos = getQuestByLevel(level)
-		State.Details.QuestState = "Nhận Q"
-		moveTo(qPos * CFrame.new(0, 2, 0))
-		local comm = getCommF()
-		if comm and (os.clock() - lastQuestCall) >= 1.0 then
-			lastQuestCall = os.clock()
-			local ok = pcall(function() comm:InvokeServer("StartQuest", qName, qNum) end)
-			if ok then
-				LockedQuest = {
-					Active = true,
-					Name = qName,
-					Num = qNum,
-					Mob = mobName,
-					Pos = qPos,
-					StartedAt = os.clock(),
-					WasVisible = true,
-				}
-				pushLog("Đã nhận Q: " .. qName)
-			end
+		State.Details.QuestState = "Tới NPC Q"
+		local ok = tryStartQuest(qName, qNum, npcCF)
+		if ok or isQuestGuiVisible() then
+			LockedQuest = {
+				Active = true,
+				Name = qName,
+				Num = qNum,
+				Mob = mobName,
+				Pos = npcCF,
+				WasVisible = true,
+			}
+			pushLog("Đã nhận Q: " .. qName)
 		end
 		return
 	end
 
-	-- Đang làm nhiệm vụ đã khóa (không gọi StartQuest lại)
 	if not LockedQuest.Active and visible then
-		local qName, qNum, mobName, qPos = getQuestByLevel(level)
-		LockedQuest = { Active = true, Name = qName, Num = qNum, Mob = mobName, Pos = qPos, StartedAt = os.clock(), WasVisible = true }
+		LockedQuest = { Active = true, Name = qName, Num = qNum, Mob = mobName, Pos = npcCF, WasVisible = true }
 	end
 
-	local mobName = LockedQuest.Mob
-	local qPos = LockedQuest.Pos or CFrame.new(0, 20, 0)
-	local anchor = qPos.Position
+	local targetMobName = LockedQuest.Mob or mobName
+	local anchor = (LockedQuest.Pos or npcCF).Position
 
 	local enemies = Workspace:FindFirstChild("Enemies")
 	if enemies then
 		for _, m in ipairs(enemies:GetChildren()) do
 			local hum = m:FindFirstChildOfClass("Humanoid")
 			local root = m:FindFirstChild("HumanoidRootPart")
-			if hum and root and hum.Health > 0 and matchesMob(m.Name, mobName) then
+			if hum and root and hum.Health > 0 and matchesMob(m.Name, targetMobName) then
 				anchor = root.Position
 				break
 			end
 		end
 	end
 
-	local target, count = gatherAndPickMob(anchor, mobName)
+	local target, count = gatherAndPickMob(anchor, targetMobName)
 	State.Details.MobCount = count
 
 	if target and target:FindFirstChild("HumanoidRootPart") then
@@ -497,8 +540,8 @@ local function stepFarm()
 		moveTo(CFrame.lookAt(tRoot.Position + Vector3.new(0, State.HoverHeight, 0), tRoot.Position))
 		autoAttack(tool)
 	else
-		State.Details.QuestState = "Tìm " .. tostring(mobName)
-		moveTo(qPos * CFrame.new(0, 22, 0))
+		State.Details.QuestState = "Tìm " .. tostring(targetMobName)
+		moveTo(CFrame.new(anchor + Vector3.new(0, 22, 0)))
 	end
 end
 
@@ -511,7 +554,7 @@ local noclipConn = RunService.Stepped:Connect(function()
 	end
 end)
 
--- ================= UI NHỎ GỌN (STATUS KHÔNG TRÀN KHUNG) =================
+-- ================= UI NHỎ GỌN + STATUS SCROLL =================
 local C = {
 	Bg = Color3.fromRGB(16, 18, 24),
 	Panel = Color3.fromRGB(24, 27, 36),
@@ -659,7 +702,7 @@ end
 addBtn("FARM: ON/OFF", function() State.AutoFarm = not State.AutoFarm end)
 addBtn("GOM: ON/OFF", function() State.AutoGather = not State.AutoGather end)
 local oeBtn = addBtn("OE: ON", function() State.AutoOE = not State.AutoOE; if not State.AutoOE then restoreOE() end end)
-local rngBtn = addBtn("RNG: 100", function() rangeIdx = (rangeIdx % #RangePresets) + 1; State.Range = RangePresets[rangeIdx] end)
+local rngBtn = addBtn("RNG: 95", function() rangeIdx = (rangeIdx % #RangePresets) + 1; State.Range = RangePresets[rangeIdx] end)
 addBtn("STATS M>D>S", function() State.AutoStats = not State.AutoStats end)
 addBtn("ALL CODES", function() redeemAllCodes(true) end)
 addBtn("SAVE", function() saveProgress() end)
@@ -713,7 +756,6 @@ for i, g in ipairs(Goals) do
 	Rows[g[1]] = { dot = dot, lbl = lbl }
 end
 
--- Status ScrollBox cố định bên dưới, không bao giờ vượt khỏi Main
 local StatusScroll = Instance.new("ScrollingFrame")
 StatusScroll.Size = UDim2.new(1, -10, 0, 50)
 StatusScroll.Position = UDim2.new(0, 5, 1, -55)
@@ -755,7 +797,7 @@ end)
 
 task.spawn(function()
 	while ScreenGui.Parent do
-		local lv, beli, frags = getBasicStats()
+		local lv = getBasicStats()
 		local pts, m, d, s = getStatPoints()
 		State.Details.Sea = getSeaName()
 		local race = LocalPlayer:FindFirstChild("Data") and LocalPlayer:FindFirstChild("Data"):FindFirstChild("Race")
